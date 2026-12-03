@@ -30,9 +30,19 @@ LEVEL_ORDER = {
 }
 
 
+def _safe_priority(value):
+    """Допустимы только целые приоритеты 1, 2 и 3."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 2
+
+    if value not in PRIORITY_LABELS:
+        return 2
+
+    return value
+
+
 def _safe_number(value, default=None):
     """Преобразует значение в конечное число."""
-
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -46,7 +56,6 @@ def _safe_number(value, default=None):
 
 def _safe_process(process, metric):
     """Безопасно получает данные процесса."""
-
     if not isinstance(process, dict):
         return None
 
@@ -67,7 +76,6 @@ def _safe_process(process, metric):
 
 def _normalize_actions(actions):
     """Приводит рекомендации к списку строк."""
-
     if isinstance(actions, str):
         actions = [actions]
 
@@ -99,16 +107,9 @@ def make_diagnosis(
     signal_id=None,
     source=SOURCE,
 ):
-    """
-    Создаёт диагностический сигнал единого формата.
+    """Создаёт диагностический сигнал единого формата."""
 
-    issue_id  — идентификатор проблемы.
-    signal_id — идентификатор конкретного сигнала.
-    source    — источник диагностического сигнала.
-    """
-
-    if priority not in PRIORITY_LABELS:
-        priority = 3
+    priority = _safe_priority(priority)
 
     if confidence not in CONFIDENCE_LABELS:
         confidence = "low"
@@ -181,12 +182,7 @@ def analyze_system(
     cpu_limit,
     ram_limit,
 ):
-    """
-    Анализирует состояние CPU и RAM.
-
-    Сохраняет совместимость с существующим live_monitor.py.
-    Все результаты возвращаются в едином формате.
-    """
+    """Анализирует состояние CPU и RAM."""
 
     cpu = _safe_number(cpu)
     ram = _safe_number(ram)
@@ -227,9 +223,7 @@ def analyze_system(
         else None
     )
 
-    # =====================================
     # CPU
-    # =====================================
 
     if cpu >= cpu_limit and cpu_high_streak >= 8:
 
@@ -255,7 +249,6 @@ def analyze_system(
         )
 
         if top_cpu and top_cpu["value"] >= 5:
-
             possible_cause = (
                 f"Заметную нагрузку создаёт процесс "
                 f"{top_cpu['name']}. "
@@ -300,9 +293,7 @@ def analyze_system(
             )
         )
 
-    # =====================================
     # RAM
-    # =====================================
 
     ram_warning = (
         ram >= ram_limit
@@ -382,12 +373,9 @@ def analyze_system(
             )
         )
 
-    # =====================================
-    # НОРМАЛЬНОЕ СОСТОЯНИЕ
-    # =====================================
+    # Нормальное состояние
 
     if not diagnoses:
-
         diagnoses.append(
             make_diagnosis(
                 category="system",
@@ -425,20 +413,13 @@ def analyze_system(
     return diagnoses
 
 
-# =====================================
-# УСТАРЕВАЮЩИЙ МЕХАНИЗМ ОБЪЕДИНЕНИЯ
-# =====================================
-
 def merge_diagnoses(diagnoses):
     """
-    Совместимый вспомогательный механизм.
+    Устаревающий совместимый механизм объединения.
 
-    ВАЖНО:
-    Основным механизмом объединения должен быть DiagnosticEngine.
-
-    Здесь объединяются только записи с одинаковым непустым issue_id.
-    Записи без issue_id никогда не объединяются между собой.
-    Уверенность автоматически не повышается.
+    Основной механизм — DiagnosticEngine.
+    Объединение выполняется только по одинаковому issue_id.
+    Уверенность не повышается автоматически.
     """
 
     if not diagnoses:
@@ -447,28 +428,32 @@ def merge_diagnoses(diagnoses):
     grouped = {}
     independent = []
 
-    for index, diagnosis in enumerate(diagnoses):
+    for diagnosis in diagnoses:
 
         if not isinstance(diagnosis, dict):
             continue
 
+        diagnosis = dict(diagnosis)
+
+        diagnosis["priority"] = _safe_priority(
+            diagnosis.get("priority", 2)
+        )
+
         issue_id = diagnosis.get("issue_id")
 
         if not isinstance(issue_id, str) or not issue_id.strip():
-            independent.append(dict(diagnosis))
+            independent.append(diagnosis)
             continue
 
         issue_id = issue_id.strip()
 
         if issue_id not in grouped:
-            grouped[issue_id] = dict(diagnosis)
+            grouped[issue_id] = diagnosis
             continue
 
         existing = grouped[issue_id]
 
-        # Объединение текстовых доказательств.
         for field in ("evidence", "explanation", "possible_cause"):
-
             old_value = existing.get(field, "")
             new_value = diagnosis.get(field, "")
 
@@ -483,15 +468,12 @@ def merge_diagnoses(diagnoses):
                     else new_value
                 )
 
-        # Сохраняем наиболее высокий приоритет.
-        old_priority = existing.get("priority", 3)
-        new_priority = diagnosis.get("priority", 3)
-
-        if old_priority not in PRIORITY_LABELS:
-            old_priority = 3
-
-        if new_priority not in PRIORITY_LABELS:
-            new_priority = 3
+        old_priority = _safe_priority(
+            existing.get("priority", 2)
+        )
+        new_priority = _safe_priority(
+            diagnosis.get("priority", 2)
+        )
 
         existing["priority"] = min(
             old_priority,
@@ -502,8 +484,6 @@ def merge_diagnoses(diagnoses):
             existing["priority"]
         ]
 
-        # Уверенность объединённого диагноза
-        # не может превышать уверенность слабейшего сигнала.
         old_confidence = existing.get("confidence", "low")
         new_confidence = diagnosis.get("confidence", "low")
 
@@ -521,7 +501,6 @@ def merge_diagnoses(diagnoses):
             conservative_confidence
         ]
 
-        # Объединяем рекомендации.
         existing["actions"] = _normalize_actions(
             existing.get("actions", [])
         )
@@ -532,12 +511,10 @@ def merge_diagnoses(diagnoses):
             if action not in existing["actions"]:
                 existing["actions"].append(action)
 
-        # Объединяем сведения об источниках и сигналах.
         for field, value in (
             ("signal_ids", diagnosis.get("signal_id")),
             ("sources", diagnosis.get("source")),
         ):
-
             current = existing.get(field, [])
 
             if not isinstance(current, list):
@@ -548,11 +525,13 @@ def merge_diagnoses(diagnoses):
 
             existing[field] = current
 
-        # Сохраняем наиболее серьёзный уровень.
         old_level = existing.get("level", "info")
         new_level = diagnosis.get("level", "info")
 
-        if LEVEL_ORDER.get(new_level, 1) > LEVEL_ORDER.get(old_level, 1):
+        if (
+            LEVEL_ORDER.get(new_level, 1)
+            > LEVEL_ORDER.get(old_level, 1)
+        ):
             existing["level"] = new_level
 
     result = list(grouped.values()) + independent
@@ -560,7 +539,7 @@ def merge_diagnoses(diagnoses):
     result.sort(
         key=lambda item: (
             -LEVEL_ORDER.get(item.get("level"), 1),
-            item.get("priority", 3),
+            _safe_priority(item.get("priority", 2)),
         )
     )
 

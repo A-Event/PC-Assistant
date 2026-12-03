@@ -24,6 +24,18 @@ class SystemCorrelationAnalyzer:
         "low_available_ram": "ram_pressure",
     }
 
+    PRIORITY_LABELS = {
+        1: "Высокий",
+        2: "Средний",
+        3: "Низкий",
+    }
+
+    CONFIDENCE_LABELS = {
+        "low": "Низкая",
+        "medium": "Средняя",
+        "high": "Высокая",
+    }
+
     def __init__(
         self,
         window_seconds=30,
@@ -32,17 +44,31 @@ class SystemCorrelationAnalyzer:
         ram_limit=85,
         available_ram_limit=1.5,
     ):
-        self.window_seconds = max(1.0, self._valid_number(window_seconds, 30))
-        self.min_samples = max(2, int(self._valid_number(min_samples, 8)))
+        self.window_seconds = max(
+            1.0,
+            self._valid_number(window_seconds, 30)
+        )
+
+        self.min_samples = max(
+            2,
+            int(self._valid_number(min_samples, 8))
+        )
 
         self.cpu_limit = self._clamp(
-            self._valid_number(cpu_limit, 85), 0, 100
+            self._valid_number(cpu_limit, 85),
+            0,
+            100,
         )
+
         self.ram_limit = self._clamp(
-            self._valid_number(ram_limit, 85), 0, 100
+            self._valid_number(ram_limit, 85),
+            0,
+            100,
         )
+
         self.available_ram_limit = max(
-            0.0, self._valid_number(available_ram_limit, 1.5)
+            0.0,
+            self._valid_number(available_ram_limit, 1.5)
         )
 
         self.history = deque(maxlen=600)
@@ -65,12 +91,8 @@ class SystemCorrelationAnalyzer:
         return max(minimum, min(maximum, value))
 
     def add_sample(self, timestamp, cpu, ram, available_ram):
-        """
-        Добавляет измерение.
+        """Добавляет корректное измерение."""
 
-        Некорректные значения пропускаются, а не заменяются нулями.
-        Измерения с более старой временной меткой не добавляются.
-        """
         timestamp = self._valid_number(timestamp)
         cpu = self._valid_number(cpu)
         ram = self._valid_number(ram)
@@ -88,7 +110,10 @@ class SystemCorrelationAnalyzer:
         if available_ram < 0:
             return False
 
-        if self.history and timestamp < self.history[-1]["timestamp"]:
+        if (
+            self.history
+            and timestamp < self.history[-1]["timestamp"]
+        ):
             return False
 
         sample = {
@@ -98,8 +123,10 @@ class SystemCorrelationAnalyzer:
             "available_ram": available_ram,
         }
 
-        # При одинаковой временной метке заменяем последний снимок.
-        if self.history and timestamp == self.history[-1]["timestamp"]:
+        if (
+            self.history
+            and timestamp == self.history[-1]["timestamp"]
+        ):
             self.history[-1] = sample
         else:
             self.history.append(sample)
@@ -109,6 +136,7 @@ class SystemCorrelationAnalyzer:
 
     def _remove_old_samples(self, current_time):
         """Удаляет измерения за пределами окна анализа."""
+
         while self.history:
             age = current_time - self.history[0]["timestamp"]
 
@@ -119,31 +147,56 @@ class SystemCorrelationAnalyzer:
 
     @staticmethod
     def _segment_medians(samples):
-        """
-        Возвращает медианы начального и конечного участков.
+        """Возвращает медианы начального и конечного участков."""
 
-        Использование нескольких измерений вместо двух крайних
-        уменьшает влияние единичных скачков.
-        """
         if len(samples) < 4:
             return None, None
 
-        segment_size = max(3, math.ceil(len(samples) * 0.25))
-        segment_size = min(segment_size, len(samples) // 2)
+        segment_size = max(
+            3,
+            math.ceil(len(samples) * 0.25)
+        )
+
+        segment_size = min(
+            segment_size,
+            len(samples) // 2
+        )
 
         first_segment = samples[:segment_size]
         last_segment = samples[-segment_size:]
 
         def get_medians(segment):
             return {
-                "cpu": median(item["cpu"] for item in segment),
-                "ram": median(item["ram"] for item in segment),
+                "cpu": median(
+                    item["cpu"] for item in segment
+                ),
+                "ram": median(
+                    item["ram"] for item in segment
+                ),
                 "available_ram": median(
                     item["available_ram"] for item in segment
                 ),
             }
 
-        return get_medians(first_segment), get_medians(last_segment)
+        return (
+            get_medians(first_segment),
+            get_medians(last_segment),
+        )
+
+    @staticmethod
+    def _safe_priority(priority):
+        """Некорректный приоритет всегда становится нейтральным."""
+
+        if isinstance(priority, bool):
+            return 2
+
+        if not isinstance(priority, int):
+            return 2
+
+        if priority not in (1, 2, 3):
+            return 2
+
+        return priority
 
     def _create_diagnosis(
         self,
@@ -158,27 +211,11 @@ class SystemCorrelationAnalyzer:
         priority=2,
         confidence="medium",
     ):
-        """Создаёт диагностический сигнал в едином формате."""
-        priority_labels = {
-            1: "Высокий",
-            2: "Средний",
-            3: "Низкий",
-        }
+        """Создаёт диагностический сигнал единого формата."""
 
-        confidence_labels = {
-            "low": "Низкая",
-            "medium": "Средняя",
-            "high": "Высокая",
-        }
+        priority = self._safe_priority(priority)
 
-        try:
-            priority = int(priority)
-        except (TypeError, ValueError, OverflowError):
-            priority = 2
-
-        priority = max(1, min(3, priority))
-
-        if confidence not in confidence_labels:
+        if confidence not in self.CONFIDENCE_LABELS:
             confidence = "medium"
 
         return {
@@ -188,9 +225,9 @@ class SystemCorrelationAnalyzer:
             "category": category,
             "level": "warning",
             "priority": priority,
-            "priority_label": priority_labels[priority],
+            "priority_label": self.PRIORITY_LABELS[priority],
             "confidence": confidence,
-            "confidence_label": confidence_labels[confidence],
+            "confidence_label": self.CONFIDENCE_LABELS[confidence],
             "title": title,
             "explanation": explanation,
             "evidence": evidence,
@@ -199,9 +236,8 @@ class SystemCorrelationAnalyzer:
         }
 
     def analyze(self):
-        """
-        Анализирует историю измерений и возвращает обнаруженные сигналы.
-        """
+        """Анализирует историю измерений."""
+
         if len(self.history) < self.min_samples:
             return []
 
@@ -217,24 +253,38 @@ class SystemCorrelationAnalyzer:
 
         count = len(samples)
 
-        avg_cpu = sum(item["cpu"] for item in samples) / count
-        avg_ram = sum(item["ram"] for item in samples) / count
+        avg_cpu = sum(
+            item["cpu"] for item in samples
+        ) / count
+
+        avg_ram = sum(
+            item["ram"] for item in samples
+        ) / count
 
         cpu_high_ratio = sum(
-            item["cpu"] >= self.cpu_limit for item in samples
+            item["cpu"] >= self.cpu_limit
+            for item in samples
         ) / count
 
         ram_high_ratio = sum(
-            item["ram"] >= self.ram_limit for item in samples
+            item["ram"] >= self.ram_limit
+            for item in samples
         ) / count
 
-        first_segment, last_segment = self._segment_medians(samples)
+        first_segment, last_segment = self._segment_medians(
+            samples
+        )
 
         if first_segment is None or last_segment is None:
             return []
 
-        cpu_change = last_segment["cpu"] - first_segment["cpu"]
-        ram_change = last_segment["ram"] - first_segment["ram"]
+        cpu_change = (
+            last_segment["cpu"] - first_segment["cpu"]
+        )
+
+        ram_change = (
+            last_segment["ram"] - first_segment["ram"]
+        )
 
         available_change = (
             last_segment["available_ram"]
@@ -243,7 +293,8 @@ class SystemCorrelationAnalyzer:
 
         diagnoses = []
 
-        # 1. Устойчивая совместная высокая нагрузка CPU и RAM.
+        # 1. Совместная высокая нагрузка CPU и RAM.
+
         if cpu_high_ratio >= 0.6 and ram_high_ratio >= 0.6:
             diagnoses.append(
                 self._create_diagnosis(
@@ -260,8 +311,9 @@ class SystemCorrelationAnalyzer:
                         f"Средняя загрузка CPU: {avg_cpu:.1f}%. "
                         f"Среднее использование RAM: {avg_ram:.1f}%. "
                         f"Длительность наблюдения: {duration:.1f} сек. "
-                        f"Высокая нагрузка CPU: {cpu_high_ratio * 100:.0f}% "
-                        f"измерений; RAM: {ram_high_ratio * 100:.0f}%."
+                        f"Высокая нагрузка CPU: "
+                        f"{cpu_high_ratio * 100:.0f}% измерений; "
+                        f"RAM: {ram_high_ratio * 100:.0f}%."
                     ),
                     possible_cause=(
                         "Возможна высокая общая нагрузка "
@@ -277,7 +329,8 @@ class SystemCorrelationAnalyzer:
                 )
             )
 
-        # 2. Рост RAM при одновременном уменьшении доступной памяти.
+        # 2. Рост RAM при уменьшении доступной памяти.
+
         if ram_change >= 5 and available_change <= -0.5:
             diagnoses.append(
                 self._create_diagnosis(
@@ -312,6 +365,7 @@ class SystemCorrelationAnalyzer:
             )
 
         # 3. Одновременный рост CPU и RAM.
+
         if cpu_change >= 15 and ram_change >= 8:
             diagnoses.append(
                 self._create_diagnosis(
@@ -344,8 +398,13 @@ class SystemCorrelationAnalyzer:
                 )
             )
 
-        # 4. Низкий запас RAM, подтверждённый несколькими измерениями.
-        recent_count = max(3, math.ceil(count * 0.25))
+        # 4. Низкий запас RAM.
+
+        recent_count = max(
+            3,
+            math.ceil(count * 0.25)
+        )
+
         recent_samples = samples[-recent_count:]
 
         low_available_ratio = sum(
