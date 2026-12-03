@@ -75,6 +75,46 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertIsNone(monitor.cpu_high_since)
         self.assertEqual(monitor.cpu_high_streak, 0)
 
+    def test_ram_pressure_starts_at_first_pressure_sample(self):
+        monitor = self.make_monitor()
+        monitor.raw_ram = 95
+        monitor.available_ram = 0.8
+        monitor.ram_pressure_since = None
+        monitor.ram_pressure_streak = 0
+
+        monitor.update_ram_pressure_duration(100)
+
+        self.assertEqual(monitor.ram_pressure_since, 100)
+        self.assertEqual(monitor.ram_pressure_streak, 1)
+
+    def test_ram_pressure_uses_elapsed_time(self):
+        monitor = self.make_monitor()
+        monitor.raw_ram = 95
+        monitor.available_ram = 0.8
+        monitor.ram_pressure_since = None
+        monitor.ram_pressure_streak = 0
+
+        monitor.update_ram_pressure_duration(100)
+        monitor.update_ram_pressure_duration(101.75)
+
+        self.assertEqual(monitor.ram_pressure_streak, 8)
+
+    def test_ram_pressure_resets_when_pressure_falls(self):
+        monitor = self.make_monitor()
+        monitor.raw_ram = 95
+        monitor.available_ram = 0.8
+        monitor.ram_pressure_since = None
+        monitor.ram_pressure_streak = 0
+
+        monitor.update_ram_pressure_duration(100)
+
+        monitor.raw_ram = 40
+        monitor.available_ram = 8
+        monitor.update_ram_pressure_duration(101)
+
+        self.assertIsNone(monitor.ram_pressure_since)
+        self.assertEqual(monitor.ram_pressure_streak, 0)
+
     def test_fresh_process_data_is_returned(self):
         monitor = self.make_monitor()
 
