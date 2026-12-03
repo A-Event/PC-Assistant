@@ -53,6 +53,12 @@ def _safe_number(value, default=None):
 
     return number
 
+def _safe_streak(value):
+    """Принимает только неотрицательный целочисленный счётчик."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value if value >= 0 else 0
+
 
 def _safe_process(process, metric):
     """Безопасно получает данные процесса."""
@@ -181,6 +187,7 @@ def analyze_system(
     by_ram,
     cpu_limit,
     ram_limit,
+    ram_pressure_streak=0,
 ):
     """Анализирует состояние CPU и RAM."""
 
@@ -192,6 +199,7 @@ def analyze_system(
     ram_limit = _safe_number(ram_limit)
 
     cpu_high_streak = _safe_number(cpu_high_streak, 0)
+    ram_pressure_streak = _safe_streak(ram_pressure_streak)
 
     valid_metrics = (
         cpu is not None
@@ -296,8 +304,11 @@ def analyze_system(
     # RAM
 
     ram_warning = (
-        ram >= ram_limit
-        or available_ram <= 1.5
+        (
+            ram >= ram_limit
+            or available_ram <= 1.5
+        )
+        and ram_pressure_streak >= 8
     )
 
     if ram_warning:
@@ -305,7 +316,9 @@ def analyze_system(
         evidence = (
             f"RAM: {ram:.1f}%. "
             f"Порог профиля: {ram_limit:.1f}%. "
-            f"Доступно RAM: {available_ram:.2f} ГБ."
+            f"Доступно RAM: {available_ram:.2f} ГБ. "
+            f"Последовательных измерений давления: "
+            f"{ram_pressure_streak}."
         )
 
         possible_cause = (
@@ -338,7 +351,10 @@ def analyze_system(
 
         priority = 2
 
-        if available_ram <= 0.5 or ram >= 97:
+        if (
+            ram_pressure_streak >= 16
+            and (available_ram <= 0.5 or ram >= 97)
+        ):
             priority = 1
             confidence = "high"
 
