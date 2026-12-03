@@ -157,6 +157,9 @@ class LiveMonitor:
         self.cpu_high_since = None
         self.cpu_high_streak = 0
 
+        self.ram_pressure_since = None
+        self.ram_pressure_streak = 0
+
         self.diagnoses = []
         self.trend_diagnoses = []
         self.correlation_diagnoses = []
@@ -549,6 +552,29 @@ class LiveMonitor:
             self.cpu_high_since = None
             self.cpu_high_streak = 0
 
+    def update_ram_pressure_duration(self, now=None):
+        """Отслеживает непрерывное давление на оперативную память."""
+
+        if now is None:
+            now = time.monotonic()
+
+        ram_pressure = (
+            self.raw_ram >= self.limits["ram"]
+            or self.available_ram <= 1.5
+        )
+
+        if ram_pressure:
+            if self.ram_pressure_since is None:
+                self.ram_pressure_since = now
+
+            elapsed = max(0.0, now - self.ram_pressure_since)
+            self.ram_pressure_streak = (
+                int(elapsed / (METRICS_INTERVAL / 1000)) + 1
+            )
+        else:
+            self.ram_pressure_since = None
+            self.ram_pressure_streak = 0
+
     # =====================================
     # СБОР МЕТРИК
     # =====================================
@@ -572,6 +598,7 @@ class LiveMonitor:
 
         self.smooth_values()
         self.update_cpu_duration(now)
+        self.update_ram_pressure_duration(now)
 
         # Анализ трендов
 
@@ -768,10 +795,18 @@ class LiveMonitor:
                 f"{self.raw_cpu:.1f}%",
             )
 
-        if self.raw_ram >= self.limits["ram"]:
+        if (
+            self.ram_pressure_streak >= 8
+            and (
+                self.raw_ram >= self.limits["ram"]
+                or self.available_ram <= 1.5
+            )
+        ):
             self.add_event(
                 "high_ram",
-                f"Высокое использование RAM: {self.raw_ram:.1f}%",
+                f"Продолжительное давление на RAM: "
+                f"{self.raw_ram:.1f}%, доступно "
+                f"{self.available_ram:.2f} ГБ",
             )
 
         if self.previous_ram is not None:
@@ -821,6 +856,11 @@ class LiveMonitor:
             by_ram=by_ram,
             cpu_limit=self.limits["cpu"],
             ram_limit=self.limits["ram"],
+            ram_pressure_streak=getattr(
+                self,
+                "ram_pressure_streak",
+                0,
+            ),
         )
 
         return (
