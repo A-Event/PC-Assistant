@@ -796,7 +796,7 @@ class LiveMonitor:
             )
 
         if (
-            self.ram_pressure_streak >= 8
+            getattr(self, "ram_pressure_streak", 0) >= 8
             and (
                 self.raw_ram >= self.limits["ram"]
                 or self.available_ram <= 1.5
