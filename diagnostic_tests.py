@@ -84,6 +84,7 @@ def main():
         ram=95,
         available_ram=0.8,
         cpu_high_streak=0,
+        ram_pressure_streak=8,
         **common_data
     )
 
