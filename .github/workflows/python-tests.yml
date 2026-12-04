@@ -29,5 +29,8 @@ jobs:
       - name: Run complete unittest suite
         run: python -m unittest discover -s pc_assistant -p "*tests.py" -v
 
+      - name: Run trend analyzer scenarios
+        run: python -m pc_assistant.trend_tests
+
       - name: Run diagnostic scenarios
         run: python -m pc_assistant.diagnostic_tests
