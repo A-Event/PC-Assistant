@@ -7,7 +7,7 @@ from pc_assistant.stage3.analysis import analyze_device_context
 
 
 DEFAULT_LOOKBACK_SECONDS = 14 * 24 * 60 * 60
-DEFAULT_HISTORY_LIMIT = 50000
+DEFAULT_HISTORY_LIMIT = 100000
 
 
 def _parse_utc(value):

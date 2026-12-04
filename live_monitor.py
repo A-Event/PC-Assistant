@@ -44,6 +44,7 @@ METRICS_INTERVAL = 250
 PROCESS_INTERVAL = 1000
 DISK_INTERVAL = 5000
 HISTORY_INTERVAL = 5000
+STAGE3_HISTORY_INTERVAL = 15.0
 
 SMOOTHING_SAMPLES = 10
 
@@ -185,6 +186,7 @@ class LiveMonitor:
         self.last_process_update = 0.0
         self.last_disk_update = 0.0
         self.last_history_update = 0.0
+        self.last_stage3_history_update = None
 
         # =====================================
         # МОНИТОРИНГ ПРОЦЕССОВ
@@ -1273,10 +1275,22 @@ class LiveMonitor:
         ):
             processes = self.process_snapshot
 
-        # Stage 3 is an optional enrichment. A context-classifier failure
-        # must never prevent the core system/process history from being saved.
+        # Stage 3 tracking still updates on every system-history pass, but its
+        # own persisted series is sampled less often. This keeps the 14-day
+        # baseline window bounded without reducing live classification cadence.
         try:
-            load_context = self.build_load_context_observation(now=now)
+            observation = self.build_load_context_observation(now=now)
+            last_stage3_update = getattr(
+                self, "last_stage3_history_update", None
+            )
+            if (
+                last_stage3_update is None
+                or now - last_stage3_update >= STAGE3_HISTORY_INTERVAL
+            ):
+                load_context = observation
+                self.last_stage3_history_update = now
+            else:
+                load_context = None
         except Exception as error:
             load_context = None
             if hasattr(self, "events") and hasattr(self, "event_times"):

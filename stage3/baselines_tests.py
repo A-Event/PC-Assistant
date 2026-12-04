@@ -151,6 +151,31 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(cpu["span_seconds"], 0)
         self.assertEqual(cpu["session_count"], 20)
 
+    def test_long_term_history_across_multiple_sessions_builds_reliable_baseline(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        rows = []
+        for session_index in range(4):
+            rows.extend(self.make_rows(
+                count=40,
+                start=start + timedelta(days=session_index * 2),
+                step=15,
+            ))
+
+        result = build_context_baselines(
+            rows,
+            min_samples=100,
+            min_span_seconds=1800,
+            max_gap_seconds=30,
+        )
+        cpu = result["contexts"]["low_load"]["metrics"]["cpu_percent"]
+
+        self.assertEqual(cpu["status"], "ready")
+        self.assertEqual(cpu["sample_count"], 160)
+        self.assertEqual(cpu["session_count"], 4)
+        self.assertEqual(cpu["span_seconds"], 2340)
+        self.assertGreater(cpu["wall_span_seconds"], 6 * 24 * 60 * 60)
+        self.assertEqual(cpu["confidence"], "high")
+
     def test_rejects_invalid_configuration(self):
         with self.assertRaises(ValueError):
             build_context_baselines([], min_span_seconds=float("nan"))

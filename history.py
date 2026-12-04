@@ -683,7 +683,7 @@ def get_history(limit=100):
 
 
 def get_device_context_history(
-    limit=50000,
+    limit=100000,
     lookback_seconds=14 * 24 * 60 * 60,
 ):
     """Return bounded Stage 3 observations, oldest first."""

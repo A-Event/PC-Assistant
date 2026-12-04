@@ -4,10 +4,11 @@ Stage 3 develops a device-specific description of the machine and its usual
 resource behavior. The intended result is to compare current measurements
 with a sufficiently learned baseline for a similar load level.
 
-The first implementation is deliberately isolated from the running
-application. It is a pure analysis layer: it reads no files, writes no
-database records, does not alter diagnostic thresholds, and does not change
-warning severity.
+Stage 3 has a pure analysis core plus a separate application integration.
+The analysis modules can be tested independently; the live monitor stores
+new context-labelled observations in a dedicated SQLite table and reads them
+back for personal-baseline analysis. This integration does not rewrite
+Stage 1/2 history, alter diagnostic thresholds, or change warning severity.
 
 ## Implemented foundation
 
@@ -34,9 +35,9 @@ warning severity.
 - Builds separate distributions for low, moderate, and high load contexts.
 - Tracks median, P90, median absolute deviation (MAD), minimum, maximum,
   sample count, monitored-time span, wall-clock span, and session count.
-- Long breaks between monitoring sessions are treated as session boundaries,
-  not as broken sampling. Large gaps inside a session still reduce effective
-  monitored-time coverage.
+- A gap above the configured maximum starts a new monitoring session and is
+  excluded from monitored-time span. The application cannot determine whether
+  such a gap means shutdown, a closed app, or interrupted monitoring.
 - Does not treat unknown or unclassified observations as a valid context.
 - Marks each metric as learning until sample and coverage requirements are met.
 - Compares current values against a robust per-context range and reports
@@ -79,11 +80,14 @@ the baseline remains in a learning state rather than inventing a comparison.
 - Stage 3 context observations are stored in a separate SQLite table. Existing
   Stage 1/2 tables and historical rows remain unchanged; old rows are not
   assigned retrospective context labels.
-- The live monitor will attach confirmed or unknown context metadata to newly
-  saved system snapshots. Only confirmed low/moderate/high labels are used
-  for personal baselines.
+- The live monitor updates context tracking on each 5-second history pass.
+  It persists a separate Stage 3 observation every 15 seconds; this keeps the
+  14-day history window within the default 100,000-row read limit.
+  Only confirmed low/moderate/high labels are used for personal baselines.
 - The first version uses configurable minimum sample, time-span, and
-  max-gap requirements. These require validation with real Windows history.
+  max-gap requirements. The default 14-day window at a 15-second persistence
+  cadence contains about 80,640 observations, below the 100,000-row limit.
+  These thresholds still require validation with real Windows history.
 
 ## Next development steps
 
