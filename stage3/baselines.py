@@ -76,12 +76,23 @@ def _normalize_metric(rows, metric, context_key, context):
     ]
 
 
-def _empty_summary(status, sample_count=0, span=0.0, max_gap=0.0):
+def _empty_summary(
+    status,
+    sample_count=0,
+    span=0.0,
+    max_gap=0.0,
+    wall_span=0.0,
+    session_count=0,
+):
     return {
         "status": status,
         "confidence": "none",
         "sample_count": sample_count,
+        # span_seconds counts monitored time within sessions; machine-off
+        # periods are reported separately and do not invalidate the baseline.
         "span_seconds": round(span, 1),
+        "wall_span_seconds": round(wall_span, 1),
+        "session_count": session_count,
         "max_gap_seconds": round(max_gap, 1),
         "median": None,
         "p90": None,
@@ -107,16 +118,29 @@ def _summarize_metric(
         return _empty_summary("insufficient_samples")
 
     times = [item["timestamp"].timestamp() for item in samples]
-    span = max(0.0, times[-1] - times[0])
+    wall_span = max(0.0, times[-1] - times[0])
     gaps = [times[index] - times[index - 1] for index in range(1, count)]
-    max_gap = max(gaps, default=0.0)
+    # Large gaps mark separate monitoring sessions. Count only the time
+    # actually covered within sessions; overnight shutdowns are not missing
+    # measurements inside an active monitoring session.
+    active_gaps = [gap for gap in gaps if gap <= max_gap_seconds]
+    span = sum(active_gaps)
+    max_gap = max(active_gaps, default=0.0)
+    session_count = 1 + sum(1 for gap in gaps if gap > max_gap_seconds)
     values = [item["value"] for item in samples]
     center = median(values)
     deviations = [abs(value - center) for value in values]
     mad = median(deviations)
 
     config = DEFAULT_BASELINE_METRICS[metric]
-    result = _empty_summary("ready", count, span, max_gap)
+    result = _empty_summary(
+        "ready",
+        count,
+        span,
+        max_gap,
+        wall_span=wall_span,
+        session_count=session_count,
+    )
     result.update({
         "median": round(center, 3),
         "p90": round(_p90(values), 3),

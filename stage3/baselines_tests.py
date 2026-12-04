@@ -115,6 +115,42 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(cpu["sample_count"], 25)
         self.assertEqual(cpu["maximum"], 25)
 
+    def test_long_offline_gaps_split_sessions_without_invalidating_baseline(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        rows = self.make_rows(count=25, start=start, step=15)
+        rows.extend(self.make_rows(
+            count=25,
+            start=start + timedelta(days=1),
+            step=15,
+        ))
+        result = build_context_baselines(
+            rows,
+            min_samples=40,
+            min_span_seconds=300,
+            max_gap_seconds=30,
+        )
+        cpu = result["contexts"]["low_load"]["metrics"]["cpu_percent"]
+        self.assertEqual(cpu["status"], "ready")
+        self.assertEqual(cpu["sample_count"], 50)
+        self.assertEqual(cpu["session_count"], 2)
+        self.assertGreater(cpu["wall_span_seconds"], 20 * 60 * 60)
+        self.assertGreaterEqual(cpu["span_seconds"], 600)
+        self.assertEqual(cpu["max_gap_seconds"], 15)
+
+    def test_sparse_samples_inside_session_do_not_inflate_monitored_span(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        rows = self.make_rows(count=20, start=start, step=300)
+        result = build_context_baselines(
+            rows,
+            min_samples=10,
+            min_span_seconds=300,
+            max_gap_seconds=120,
+        )
+        cpu = result["contexts"]["low_load"]["metrics"]["cpu_percent"]
+        self.assertEqual(cpu["status"], "insufficient_span")
+        self.assertEqual(cpu["span_seconds"], 0)
+        self.assertEqual(cpu["session_count"], 20)
+
     def test_rejects_invalid_configuration(self):
         with self.assertRaises(ValueError):
             build_context_baselines([], min_span_seconds=float("nan"))
