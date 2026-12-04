@@ -51,7 +51,7 @@ class Stage3PresentationTests(unittest.TestCase):
             "baselines": {"contexts": {}},
             "comparison": {"metrics": {}},
         })
-        self.assertIn("Контекст нагрузки: Не определён", text)
+        self.assertIn("Текущий контекст нагрузки: Не определён", text)
         self.assertIn("пока недоступно", text)
         self.assertNotIn("выше привычного", text)
 
