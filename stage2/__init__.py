@@ -1,4 +1,4 @@
-"""Stage 2: isolated long-term history analytics for PC Assistant."""
+"""Stage 2: isolated long-term history analytics."""
 
 from pc_assistant.stage2.long_term_analytics import (
     DEFAULT_WINDOWS,
@@ -6,10 +6,12 @@ from pc_assistant.stage2.long_term_analytics import (
     analyze_process_history,
     analyze_system_history,
 )
+from pc_assistant.stage2.process_summaries import summarize_process_history
 
 __all__ = [
     "DEFAULT_WINDOWS",
     "analyze_metric_history",
     "analyze_process_history",
     "analyze_system_history",
+    "summarize_process_history",
 ]
