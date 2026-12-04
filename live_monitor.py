@@ -1219,7 +1219,7 @@ class LiveMonitor:
             )
             guidance = build_recommendation_guidance(
                 diagnosis,
-                self.device_profile,
+                getattr(self, "device_profile", {}),
             )
 
             if level == "critical":
