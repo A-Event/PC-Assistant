@@ -46,6 +46,10 @@ class SavedHistoryIntegrationTests(unittest.TestCase):
         self.assertEqual(result["source"]["process_identity_mode"], "pid_start_time")
         self.assertEqual(result["source"]["bucket_seconds"], 300)
         self.assertEqual(result["source"]["lookback_seconds"], 30 * 24 * 60 * 60)
+        self.assertEqual(
+            result["source"]["reference_timestamp"],
+            "2026-01-01T00:00:00+00:00",
+        )
         process = result["process_summaries"]["windows"]["1h"]["processes"][0]
         self.assertEqual(process["process_pid"], 123)
 

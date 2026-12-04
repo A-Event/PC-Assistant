@@ -54,8 +54,11 @@ Stage 1/2 history, alter diagnostic thresholds, or change warning severity.
 ### history_integration.py
 
 Reads context-labelled observations from the migration-safe Stage 3 history
-table and builds learned baselines plus comparisons for the newest recorded
-sample. The history query is bounded by lookback and row limits.
+table and builds learned baselines. Saved observations are spaced 15 seconds
+apart, so the historical classifier uses a 75-second window and four samples.
+A saved sample is treated as current only when it is no more than 45 seconds
+old; stale history remains available for learning but is not presented as the
+current load. The history query is bounded by lookback and row limits.
 
 ### presentation.py
 

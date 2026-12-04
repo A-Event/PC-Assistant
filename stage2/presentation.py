@@ -1,6 +1,6 @@
 """Human-readable presentation for Stage 2 summaries."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 PATTERN_TITLES = {
@@ -24,7 +24,9 @@ def _format_timestamp(value):
         return "время неизвестно"
     try:
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        return parsed.strftime("%d.%m.%Y %H:%M UTC") if parsed.tzinfo else parsed.strftime("%d.%m.%Y %H:%M")
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return parsed.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
     except (TypeError, ValueError):
         return str(value)
 
@@ -140,6 +142,13 @@ def format_long_term_summary(result):
         f"Сжатая история: {system_count} системных интервалов, "
         f"{process_count} наблюдений процессов ({interval_label})."
     ]
+    reference_timestamp = source.get("reference_timestamp")
+    if reference_timestamp:
+        lines.append(
+            "Опорное время последнего интервала: "
+            + _format_timestamp(reference_timestamp)
+            + f" (интервал {interval_label})."
+        )
 
     if mode == "pid_start_time":
         lines.append("Идентификация процессов: PID + время запуска.")

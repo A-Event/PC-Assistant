@@ -56,6 +56,19 @@ def analyze_saved_history(
     system_rows = history_data["system_rows"]
     process_rows = history_data["process_rows"]
     source = history_data["source"]
+    system_patterns = summarize_system_history(
+        system_rows,
+        windows=windows,
+        thresholds=system_thresholds,
+    )
+    process_summaries = summarize_process_history(
+        system_rows,
+        process_rows,
+        windows=windows,
+        cpu_high_threshold=cpu_high_threshold,
+        memory_high_threshold_mb=memory_high_threshold_mb,
+        top_n=top_n,
+    )
 
     return {
         "source": {
@@ -67,18 +80,8 @@ def analyze_saved_history(
                 "lookback_seconds",
                 _lookback_for_windows(windows),
             ),
+            "reference_timestamp": system_patterns.get("reference_timestamp"),
         },
-        "system_patterns": summarize_system_history(
-            system_rows,
-            windows=windows,
-            thresholds=system_thresholds,
-        ),
-        "process_summaries": summarize_process_history(
-            system_rows,
-            process_rows,
-            windows=windows,
-            cpu_high_threshold=cpu_high_threshold,
-            memory_high_threshold_mb=memory_high_threshold_mb,
-            top_n=top_n,
-        ),
+        "system_patterns": system_patterns,
+        "process_summaries": process_summaries,
     }

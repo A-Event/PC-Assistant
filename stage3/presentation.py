@@ -1,5 +1,8 @@
 """Russian presentation for Stage 3's personal load baselines."""
 
+from datetime import datetime
+
+
 CONTEXT_LABELS = {
     "low_load": "Низкая нагрузка",
     "moderate_load": "Умеренная нагрузка",
@@ -45,6 +48,57 @@ def _confidence(value):
     return CONFIDENCE_LABELS.get(value, CONFIDENCE_LABELS["none"])
 
 
+def _format_timestamp(value):
+    if not value:
+        return "время неизвестно"
+    try:
+        text = str(value).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return parsed.astimezone().strftime("%d.%m.%Y %H:%M:%S")
+    except (TypeError, ValueError, OverflowError):
+        return "время неизвестно"
+
+
+def _append_saved_baselines(lines, baselines):
+    contexts = baselines.get("contexts", {})
+    if not isinstance(contexts, dict):
+        return
+
+    for context in ("low_load", "moderate_load", "high_load"):
+        context_data = contexts.get(context, {})
+        metrics = context_data.get("metrics", {})
+        ready = [
+            (metric, label)
+            for metric, label in METRIC_LABELS.items()
+            if (
+                isinstance(metrics.get(metric), dict)
+                and metrics[metric].get("status") == "ready"
+                and _number(metrics[metric].get("median")) is not None
+            )
+        ]
+        if not ready:
+            continue
+
+        title = CONTEXT_LABELS.get(context, context)
+        lines.append(f"Накопленная норма — {title.lower()}:")
+        for metric, (label, unit, _) in ready:
+            baseline = metrics[metric]
+            median_value = _number(baseline.get("median"))
+            p90_value = _number(baseline.get("p90"))
+            line = f"{label}: обычно {median_value:.1f}{unit}"
+            if p90_value is not None:
+                line += f", P90 {p90_value:.1f}{unit}"
+            line += (
+                f", уверенность нормы: "
+                f"{_confidence(baseline.get('confidence'))}."
+            )
+            lines.append(line)
+
+
 def format_device_context_summary(analysis):
     """Format learned context baselines and deviations without diagnostic claims."""
     if not isinstance(analysis, dict):
@@ -69,6 +123,30 @@ def format_device_context_summary(analysis):
         ),
     ]
 
+    latest_timestamp = source.get("latest_timestamp")
+    if latest_timestamp:
+        lines.append(
+            "Последнее наблюдение (местное время): "
+            + _format_timestamp(latest_timestamp)
+            + "."
+        )
+
+    history_status = source.get("history_status")
+    if history_status == "stale":
+        age = _number(source.get("latest_age_seconds"))
+        if age is not None and age >= 0:
+            age_text = (
+                f" Последняя запись была примерно {age:.0f} сек. назад."
+                if age < 60
+                else f" Последняя запись была примерно {age / 60:.0f} мин. назад."
+            )
+        else:
+            age_text = ""
+        lines.append(
+            "История устарела: текущая нагрузка не определена. "
+            "Ожидается новое измерение." + age_text
+        )
+
     counts = source.get("context_counts", {})
     if isinstance(counts, dict) and counts:
         count_text = ", ".join(
@@ -83,6 +161,8 @@ def format_device_context_summary(analysis):
             "Сравнение с индивидуальной нормой пока недоступно: "
             "сначала нужно уверенно определить текущую нагрузку."
         )
+        if history_status == "stale":
+            _append_saved_baselines(lines, baselines)
     else:
         context_data = baselines.get("contexts", {}).get(context, {})
         metrics = context_data.get("metrics", {})

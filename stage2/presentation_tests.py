@@ -105,6 +105,14 @@ class LongTermPresentationTests(unittest.TestCase):
         text = format_long_term_summary(result)
         self.assertIn("по имени для старых записей", text)
 
+    def test_shows_reference_time_and_converts_offsets_to_utc(self):
+        result = self.make_result()
+        result["source"]["reference_timestamp"] = "2026-12-04T12:15:00+02:00"
+        text = format_long_term_summary(result)
+        self.assertIn("Опорное время последнего интервала:", text)
+        self.assertIn("04.12.2026 10:15 UTC", text)
+        self.assertIn("интервал 5 мин.", text)
+
     def test_empty_or_invalid_results_remain_conservative(self):
         text = format_long_term_summary({
             "source": {

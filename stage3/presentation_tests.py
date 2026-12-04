@@ -76,6 +76,39 @@ class Stage3PresentationTests(unittest.TestCase):
         self.assertIn("нужно больше времени наблюдения", text)
         self.assertIn("12 наблюдений", text)
 
+    def test_stale_history_is_explicit_and_preserves_learned_baselines(self):
+        text = format_device_context_summary({
+            "source": {
+                "samples": 100,
+                "classified_samples": 90,
+                "latest_timestamp": "2026-12-04T10:00:00+00:00",
+                "latest_age_seconds": 600,
+                "history_status": "stale",
+            },
+            "load_context": {"context": "unknown", "confidence": "none"},
+            "baselines": {
+                "contexts": {
+                    "low_load": {
+                        "metrics": {
+                            "cpu_percent": {
+                                "status": "ready",
+                                "median": 8,
+                                "p90": 14,
+                                "confidence": "medium",
+                            }
+                        }
+                    }
+                }
+            },
+            "comparison": {"metrics": {}},
+        })
+        self.assertIn("История устарела", text)
+        self.assertIn("текущая нагрузка не определена", text)
+        self.assertIn("Последнее наблюдение", text)
+        self.assertIn("Накопленная норма — низкая нагрузка", text)
+        self.assertIn("обычно 8.0%", text)
+        self.assertNotIn("сейчас 50.0%", text)
+
     def test_handles_missing_analysis(self):
         self.assertIn("недоступна", format_device_context_summary(None))
 

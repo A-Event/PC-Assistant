@@ -14,15 +14,22 @@ def analyze_device_context(
     labelled_history=None,
     current_values=None,
     context_key="load_context",
+    context_window_seconds=60,
+    context_min_samples=5,
+    context_min_coverage_ratio=0.5,
 ):
     """Build a device summary, classify present load, and compare baselines.
 
-    labelled_history is optional because the existing application history
-    does not yet persist workload-context labels. Until that integration is
-    built, comparison results correctly remain in a learning state.
+    Historical integration may use a wider window and fewer samples because
+    persisted observations are intentionally less frequent than live samples.
     """
     hardware = build_hardware_profile(hardware_facts)
-    load_context = classify_load_context(recent_samples)
+    load_context = classify_load_context(
+        recent_samples,
+        window_seconds=context_window_seconds,
+        min_samples=context_min_samples,
+        min_coverage_ratio=context_min_coverage_ratio,
+    )
     baselines = build_context_baselines(
         labelled_history or [],
         context_key=context_key,
