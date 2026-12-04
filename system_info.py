@@ -17,15 +17,51 @@ def resolve_system_drive(system_drive=None, home_drive=None, platform_name=None)
 
 
 def get_system_drive():
+    try:
+        home_drive = Path.home().drive
+    except (OSError, RuntimeError):
+        home_drive = None
+
     return resolve_system_drive(
         system_drive=os.environ.get("SystemDrive"),
-        home_drive=Path.home().drive,
+        home_drive=home_drive,
         platform_name=os.name,
     )
 
 
+def _read_memory_info():
+    try:
+        return psutil.virtual_memory()
+    except (OSError, PermissionError, psutil.Error):
+        return None
+
+
+def _read_cpu_frequency():
+    try:
+        return psutil.cpu_freq()
+    except (AttributeError, OSError, PermissionError, psutil.Error):
+        return None
+
+
+def _read_cpu_usage():
+    try:
+        value = float(psutil.cpu_percent(interval=None))
+    except (AttributeError, OSError, PermissionError, psutil.Error, TypeError, ValueError):
+        return None
+    return value if 0 <= value <= 100 else None
+
+
+def _read_cpu_count(logical):
+    try:
+        value = psutil.cpu_count(logical=logical)
+    except (AttributeError, OSError, PermissionError, psutil.Error):
+        return None
+    return value if isinstance(value, int) and value > 0 else None
+
+
 def get_system_info():
-    memory = psutil.virtual_memory()
+    """Collect best-effort facts; an unavailable subsystem stays explicitly unknown."""
+    memory = _read_memory_info()
     drive = get_system_drive()
 
     try:
@@ -38,27 +74,29 @@ def get_system_info():
         disk_free_gb = None
         disk_used_percent = None
 
-    try:
-        cpu_frequency = psutil.cpu_freq()
-    except (AttributeError, OSError, psutil.Error):
-        cpu_frequency = None
+    cpu_frequency = _read_cpu_frequency()
+    frequency = (
+        round(cpu_frequency.current, 0)
+        if cpu_frequency and cpu_frequency.current
+        else None
+    )
 
     return {
         "os": platform.system(),
         "os_version": platform.version(),
         "architecture": platform.machine(),
         "processor": platform.processor() or platform.machine(),
-        "cpu_cores": psutil.cpu_count(logical=False),
-        "cpu_threads": psutil.cpu_count(logical=True),
-        "cpu_frequency_mhz": (
-            round(cpu_frequency.current, 0)
-            if cpu_frequency and cpu_frequency.current
-            else None
+        "cpu_cores": _read_cpu_count(logical=False),
+        "cpu_threads": _read_cpu_count(logical=True),
+        "cpu_frequency_mhz": frequency,
+        "cpu_usage_percent": _read_cpu_usage(),
+        "ram_total_gb": (
+            round(memory.total / (1024 ** 3), 2) if memory is not None else None
         ),
-        "cpu_usage_percent": psutil.cpu_percent(interval=None),
-        "ram_total_gb": round(memory.total / (1024 ** 3), 2),
-        "ram_available_gb": round(memory.available / (1024 ** 3), 2),
-        "ram_used_percent": memory.percent,
+        "ram_available_gb": (
+            round(memory.available / (1024 ** 3), 2) if memory is not None else None
+        ),
+        "ram_used_percent": memory.percent if memory is not None else None,
         "system_drive": drive,
         "disk_total_gb": disk_total_gb,
         "disk_free_gb": disk_free_gb,
