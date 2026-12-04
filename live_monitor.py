@@ -99,54 +99,44 @@ class LiveMonitor:
         # ОБЛАСТЬ ПРОКРУТКИ
         # =====================================
 
-        self.canvas = tk.Canvas(
+        # A clipped Frame viewport avoids repaint artifacts from embedding
+        # the whole interface as a child window inside a scrolling Canvas.
+        self.viewport = tk.Frame(
             self.root,
             bg="#171b24",
             highlightthickness=0,
         )
+        self.viewport.pack(side="left", fill="both", expand=True)
 
         self.scrollbar = ttk.Scrollbar(
             self.root,
             orient="vertical",
-            command=self.canvas.yview,
+            command=self.scroll_content,
         )
-
-        self.canvas.configure(
-            yscrollcommand=self.scrollbar.set,
-        )
-
         self.scrollbar.pack(side="right", fill="y")
-        self.canvas.pack(side="left", fill="both", expand=True)
 
         self.main_frame = tk.Frame(
-            self.canvas,
+            self.viewport,
             bg="#171b24",
         )
+        self.main_frame.place(x=0, y=0, relwidth=1)
 
-        self.canvas_window = self.canvas.create_window(
-            (0, 0),
-            window=self.main_frame,
-            anchor="nw",
-        )
-
-        # Coalesce geometry changes and mouse-wheel bursts so Tk can
-        # repaint the embedded frame between scroll updates.
         self._scroll_region_job = None
-        self._wheel_scroll_job = None
-        self._pending_scroll_units = 0
+        self._scroll_offset = 0.0
+        self._content_height = 0
+        self._viewport_height = 0
+        self._last_content_size = None
         self._wheel_delta_remainder = 0.0
 
         self.main_frame.bind(
             "<Configure>",
             self.update_scroll_region,
         )
-
-        self.canvas.bind(
+        self.viewport.bind(
             "<Configure>",
             self.resize_scroll_frame,
         )
-
-        self.canvas.bind_all(
+        self.viewport.bind_all(
             "<MouseWheel>",
             self.on_mousewheel,
         )
@@ -273,9 +263,16 @@ class LiveMonitor:
     # =====================================
 
     def update_scroll_region(self, event=None):
-        """Schedule one scroll-region refresh after pending geometry updates."""
+        """Schedule a size refresh after Tk has settled child-frame geometry."""
         if not getattr(self, "running", False):
             return
+
+        if event is not None and getattr(event, "widget", None) is self.main_frame:
+            size = (event.width, event.height)
+            if size == getattr(self, "_last_content_size", None):
+                return
+            self._last_content_size = size
+
         if getattr(self, "_scroll_region_job", None) is not None:
             return
 
@@ -284,24 +281,80 @@ class LiveMonitor:
         )
 
     def _apply_scroll_region(self):
-        """Apply the final content bounds after Tk has settled widget geometry."""
+        """Recalculate the clipped viewport's content and scrollbar bounds."""
         self._scroll_region_job = None
         if not getattr(self, "running", False):
             return
 
-        bounds = self.canvas.bbox("all")
-        if bounds is not None:
-            self.canvas.configure(scrollregion=bounds)
+        self._content_height = max(
+            self.main_frame.winfo_reqheight(),
+            self.main_frame.winfo_height(),
+        )
+        self._viewport_height = max(0, self.viewport.winfo_height())
+        self._apply_scroll_offset(self._scroll_offset)
+
+    def _apply_scroll_offset(self, offset):
+        """Move the content frame inside its clipped parent viewport."""
+        maximum = max(
+            0.0,
+            float(self._content_height - self._viewport_height),
+        )
+        try:
+            requested = float(offset)
+        except (TypeError, ValueError, OverflowError):
+            requested = 0.0
+
+        self._scroll_offset = min(max(requested, 0.0), maximum)
+        self.main_frame.place_configure(y=-int(round(self._scroll_offset)))
+        self._update_scrollbar()
+
+    def _update_scrollbar(self):
+        content_height = max(0, int(self._content_height))
+        viewport_height = max(0, int(self._viewport_height))
+
+        if content_height <= 0 or viewport_height >= content_height:
+            self.scrollbar.set(0.0, 1.0)
+            return
+
+        first = self._scroll_offset / content_height
+        last = min(1.0, (self._scroll_offset + viewport_height) / content_height)
+        self.scrollbar.set(first, last)
+
+    def scroll_content(self, *args):
+        """Handle ttk.Scrollbar's moveto/scroll commands without a Canvas."""
+        if not args:
+            return
+
+        command = str(args[0])
+        if command == "moveto" and len(args) >= 2:
+            try:
+                fraction = float(args[1])
+            except (TypeError, ValueError, OverflowError):
+                return
+            if not math.isfinite(fraction):
+                return
+            fraction = min(max(fraction, 0.0), 1.0)
+            maximum = max(0, self._content_height - self._viewport_height)
+            self._apply_scroll_offset(maximum * fraction)
+            return
+
+        if command == "scroll" and len(args) >= 3:
+            try:
+                amount = int(args[1])
+            except (TypeError, ValueError, OverflowError):
+                return
+            unit = 48 if str(args[2]) == "units" else max(
+                48,
+                self._viewport_height - 48,
+            )
+            self._apply_scroll_offset(self._scroll_offset + amount * unit)
 
     def resize_scroll_frame(self, event):
-        self.canvas.itemconfig(
-            self.canvas_window,
-            width=event.width,
-        )
+        """Refresh viewport bounds when the visible parent changes size."""
         self.update_scroll_region()
 
     def on_mousewheel(self, event):
-        """Accumulate wheel input and apply it in short, coalesced batches."""
+        """Scroll by accumulated Windows wheel steps, preserving partial deltas."""
         try:
             delta = float(event.delta)
         except (AttributeError, TypeError, ValueError, OverflowError):
@@ -310,33 +363,15 @@ class LiveMonitor:
         if not math.isfinite(delta) or delta == 0:
             return "break"
 
-        # Windows may emit high-resolution partial wheel deltas. Preserve
-        # fractions instead of turning every small event into a full scroll.
-        self._wheel_delta_remainder -= delta
-        units = int(self._wheel_delta_remainder / 120)
-        if units:
-            self._wheel_delta_remainder -= units * 120
-            self._pending_scroll_units += units
-
-            if self._wheel_scroll_job is None:
-                self._wheel_scroll_job = self.root.after(
-                    16,
-                    self._apply_mousewheel_scroll,
-                )
+        self._wheel_delta_remainder += delta
+        steps = int(self._wheel_delta_remainder / 120)
+        if steps:
+            self._wheel_delta_remainder -= steps * 120
+            self._apply_scroll_offset(
+                self._scroll_offset - steps * 48
+            )
 
         return "break"
-
-    def _apply_mousewheel_scroll(self):
-        """Apply accumulated wheel movement once per short UI frame."""
-        self._wheel_scroll_job = None
-        if not getattr(self, "running", False):
-            self._pending_scroll_units = 0
-            return
-
-        units = self._pending_scroll_units
-        self._pending_scroll_units = 0
-        if units:
-            self.canvas.yview_scroll(units, "units")
 
     # =====================================
     # ИНТЕРФЕЙС
@@ -1895,16 +1930,13 @@ class LiveMonitor:
 
         self.running = False
 
-        for job_attribute in ("_scroll_region_job", "_wheel_scroll_job"):
-            pending_job = getattr(self, job_attribute, None)
-            if pending_job is not None:
-                try:
-                    self.root.after_cancel(pending_job)
-                except tk.TclError:
-                    pass
-                setattr(self, job_attribute, None)
-
-        self._pending_scroll_units = 0
+        pending_job = getattr(self, "_scroll_region_job", None)
+        if pending_job is not None:
+            try:
+                self.root.after_cancel(pending_job)
+            except tk.TclError:
+                pass
+            self._scroll_region_job = None
 
         self.process_monitor.reset()
         self.diagnostic_engine.reset()
