@@ -52,7 +52,7 @@ class DeviceContextHistoryIntegrationTests(unittest.TestCase):
         self.assertEqual(result["load_context"]["context"], "unknown")
         self.assertEqual(
             result["comparison"]["metrics"]["cpu_percent"]["status"],
-            "baseline_not_ready",
+            "unavailable",
         )
 
 
