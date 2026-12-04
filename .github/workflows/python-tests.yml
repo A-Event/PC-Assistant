@@ -1,0 +1,33 @@
+name: Python tests
+
+on:
+  push:
+    branches:
+      - pc_assistant
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip psutil
+
+      - name: Prepare package import path
+        run: |
+          ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/pc_assistant"
+          echo "PYTHONPATH=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Run complete unittest suite
+        run: python -m unittest discover -s . -p "*tests.py" -v
