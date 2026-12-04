@@ -773,6 +773,82 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         )
         self.assertIsNone(monitor._scroll_region_job)
 
+    def test_mousewheel_events_are_batched_into_one_ui_update(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._wheel_scroll_job = None
+        monitor._pending_scroll_units = 0
+        monitor._wheel_delta_remainder = 0.0
+
+        class FakeRoot:
+            def __init__(self):
+                self.calls = []
+
+            def after(self, delay, callback):
+                self.calls.append((delay, callback))
+                return "wheel-job"
+
+        class FakeCanvas:
+            def __init__(self):
+                self.scrolls = []
+
+            def yview_scroll(self, units, mode):
+                self.scrolls.append((units, mode))
+
+        monitor.root = FakeRoot()
+        monitor.canvas = FakeCanvas()
+
+        self.assertEqual(monitor.on_mousewheel(SimpleNamespace(delta=120)), "break")
+        self.assertEqual(monitor.on_mousewheel(SimpleNamespace(delta=240)), "break")
+        self.assertEqual(monitor.on_mousewheel(SimpleNamespace(delta=-120)), "break")
+
+        self.assertEqual(len(monitor.root.calls), 1)
+        self.assertEqual(monitor.root.calls[0][0], 16)
+        self.assertEqual(monitor._pending_scroll_units, -2)
+        self.assertEqual(monitor.canvas.scrolls, [])
+
+        monitor.root.calls[0][1]()
+
+        self.assertEqual(monitor.canvas.scrolls, [(-2, "units")])
+        self.assertEqual(monitor._pending_scroll_units, 0)
+        self.assertIsNone(monitor._wheel_scroll_job)
+
+    def test_mousewheel_partial_deltas_accumulate_without_over_scrolling(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._wheel_scroll_job = None
+        monitor._pending_scroll_units = 0
+        monitor._wheel_delta_remainder = 0.0
+
+        class FakeRoot:
+            def __init__(self):
+                self.calls = []
+
+            def after(self, delay, callback):
+                self.calls.append((delay, callback))
+                return "wheel-job"
+
+        class FakeCanvas:
+            def __init__(self):
+                self.scrolls = []
+
+            def yview_scroll(self, units, mode):
+                self.scrolls.append((units, mode))
+
+        monitor.root = FakeRoot()
+        monitor.canvas = FakeCanvas()
+
+        monitor.on_mousewheel(SimpleNamespace(delta=60))
+        self.assertEqual(monitor.root.calls, [])
+        self.assertEqual(monitor._wheel_delta_remainder, -60)
+
+        monitor.on_mousewheel(SimpleNamespace(delta=60))
+        self.assertEqual(len(monitor.root.calls), 1)
+        monitor.root.calls[0][1]()
+
+        self.assertEqual(monitor.canvas.scrolls, [(-1, "units")])
+        self.assertEqual(monitor._wheel_delta_remainder, 0)
+
     def test_resize_scroll_frame_schedules_scroll_region_refresh(self):
         monitor = self.make_monitor()
         monitor.running = True

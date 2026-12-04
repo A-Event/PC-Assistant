@@ -129,9 +129,12 @@ class LiveMonitor:
             anchor="nw",
         )
 
-        # Coalesce geometry changes and update the scroll region only after
-        # Tkinter has completed the current idle geometry/layout pass.
+        # Coalesce geometry changes and mouse-wheel bursts so Tk can
+        # repaint the embedded frame between scroll updates.
         self._scroll_region_job = None
+        self._wheel_scroll_job = None
+        self._pending_scroll_units = 0
+        self._wheel_delta_remainder = 0.0
 
         self.main_frame.bind(
             "<Configure>",
@@ -298,12 +301,42 @@ class LiveMonitor:
         self.update_scroll_region()
 
     def on_mousewheel(self, event):
-        if event.delta:
-            units = int(-event.delta / 120)
-            if units == 0:
-                units = -1 if event.delta > 0 else 1
-            self.canvas.yview_scroll(units, "units")
+        """Accumulate wheel input and apply it in short, coalesced batches."""
+        try:
+            delta = float(event.delta)
+        except (AttributeError, TypeError, ValueError, OverflowError):
             return "break"
+
+        if not math.isfinite(delta) or delta == 0:
+            return "break"
+
+        # Windows may emit high-resolution partial wheel deltas. Preserve
+        # fractions instead of turning every small event into a full scroll.
+        self._wheel_delta_remainder -= delta
+        units = int(self._wheel_delta_remainder / 120)
+        if units:
+            self._wheel_delta_remainder -= units * 120
+            self._pending_scroll_units += units
+
+            if self._wheel_scroll_job is None:
+                self._wheel_scroll_job = self.root.after(
+                    16,
+                    self._apply_mousewheel_scroll,
+                )
+
+        return "break"
+
+    def _apply_mousewheel_scroll(self):
+        """Apply accumulated wheel movement once per short UI frame."""
+        self._wheel_scroll_job = None
+        if not getattr(self, "running", False):
+            self._pending_scroll_units = 0
+            return
+
+        units = self._pending_scroll_units
+        self._pending_scroll_units = 0
+        if units:
+            self.canvas.yview_scroll(units, "units")
 
     # =====================================
     # ИНТЕРФЕЙС
@@ -1862,13 +1895,16 @@ class LiveMonitor:
 
         self.running = False
 
-        pending_scroll_job = getattr(self, "_scroll_region_job", None)
-        if pending_scroll_job is not None:
-            try:
-                self.root.after_cancel(pending_scroll_job)
-            except tk.TclError:
-                pass
-            self._scroll_region_job = None
+        for job_attribute in ("_scroll_region_job", "_wheel_scroll_job"):
+            pending_job = getattr(self, job_attribute, None)
+            if pending_job is not None:
+                try:
+                    self.root.after_cancel(pending_job)
+                except tk.TclError:
+                    pass
+                setattr(self, job_attribute, None)
+
+        self._pending_scroll_units = 0
 
         self.process_monitor.reset()
         self.diagnostic_engine.reset()
