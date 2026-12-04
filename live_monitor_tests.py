@@ -9,6 +9,7 @@ from pc_assistant.live_monitor import (
     METRICS_INTERVAL,
     CPU_SUSTAINED_SECONDS,
     PROCESS_DATA_MAX_AGE,
+    MAX_METRICS_SAMPLE_GAP_SECONDS,
 )
 
 
@@ -41,6 +42,61 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor.trend_analyzer = SimpleNamespace(samples=[])
 
         return monitor
+
+    def test_sampling_gap_resets_continuity_and_stale_diagnoses(self):
+        monitor = self.make_monitor()
+        monitor.last_metrics_update = 100.0
+        monitor.cpu_high_since = 90.0
+        monitor.cpu_high_streak = 41
+        monitor.ram_pressure_since = 90.0
+        monitor.ram_pressure_streak = 41
+        monitor.diagnoses = [{"issue_id": "old_warning"}]
+        monitor.diagnostic_status = "healthy"
+        monitor.events = []
+        monitor.event_times = {}
+
+        class Resettable:
+            def __init__(self):
+                self.reset_calls = 0
+
+            def reset(self):
+                self.reset_calls += 1
+
+        trend = Resettable()
+        correlation = Resettable()
+        engine = Resettable()
+        monitor.trend_analyzer = trend
+        monitor.correlation_analyzer = correlation
+        monitor.diagnostic_engine = engine
+
+        detected = monitor.handle_metric_sampling_gap(
+            100.0 + MAX_METRICS_SAMPLE_GAP_SECONDS + 0.1
+        )
+
+        self.assertTrue(detected)
+        self.assertIsNone(monitor.cpu_high_since)
+        self.assertEqual(monitor.cpu_high_streak, 0)
+        self.assertIsNone(monitor.ram_pressure_since)
+        self.assertEqual(monitor.ram_pressure_streak, 0)
+        self.assertEqual(trend.reset_calls, 1)
+        self.assertEqual(correlation.reset_calls, 1)
+        self.assertEqual(engine.reset_calls, 1)
+        self.assertEqual(monitor.diagnoses, [])
+        self.assertEqual(monitor.diagnostic_status, "collecting")
+        self.assertTrue(any("перерыв в сборе" in item for item in monitor.events))
+
+    def test_small_sampling_jitter_does_not_reset_diagnostics(self):
+        monitor = self.make_monitor()
+        monitor.last_metrics_update = 100.0
+        monitor.cpu_high_since = 99.0
+        monitor.cpu_high_streak = 5
+        monitor.events = []
+        monitor.event_times = {}
+
+        self.assertFalse(monitor.handle_metric_sampling_gap(101.0))
+        self.assertEqual(monitor.cpu_high_since, 99.0)
+        self.assertEqual(monitor.cpu_high_streak, 5)
+        self.assertEqual(monitor.events, [])
 
     def test_cpu_duration_starts_at_first_high_sample(self):
         monitor = self.make_monitor()

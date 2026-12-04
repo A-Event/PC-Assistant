@@ -1,6 +1,7 @@
 
 import tkinter as tk
 from tkinter import ttk
+import math
 import queue
 import threading
 import time
@@ -41,6 +42,7 @@ from pc_assistant.stage3.presentation import format_device_context_summary
 
 UI_INTERVAL = 30
 METRICS_INTERVAL = 250
+MAX_METRICS_SAMPLE_GAP_SECONDS = 2.0
 PROCESS_INTERVAL = 1000
 DISK_INTERVAL = 5000
 HISTORY_INTERVAL = 5000
@@ -1033,12 +1035,65 @@ class LiveMonitor:
     # СБОР МЕТРИК
     # =====================================
 
+    def reset_diagnostic_sampling_state(self, status="collecting"):
+        """Clear time-series continuity after monitoring data is interrupted."""
+        self.cpu_high_since = None
+        self.cpu_high_streak = 0
+        self.ram_pressure_since = None
+        self.ram_pressure_streak = 0
+
+        for name in (
+            "trend_analyzer",
+            "correlation_analyzer",
+            "diagnostic_engine",
+        ):
+            analyzer = getattr(self, name, None)
+            reset = getattr(analyzer, "reset", None)
+            if callable(reset):
+                try:
+                    reset()
+                except Exception:
+                    pass
+
+        self.trend_diagnoses = []
+        self.correlation_diagnoses = []
+        self.diagnoses = []
+        self.diagnostic_status = status
+
+    def handle_metric_sampling_gap(self, now=None):
+        """Reset live diagnostic windows when expected samples were missed."""
+        if now is None:
+            now = time.monotonic()
+        try:
+            last_sample = float(getattr(self, "last_metrics_update", 0.0))
+            current_time = float(now)
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+        if (
+            last_sample <= 0
+            or not math.isfinite(last_sample)
+            or not math.isfinite(current_time)
+            or current_time - last_sample <= MAX_METRICS_SAMPLE_GAP_SECONDS
+        ):
+            return False
+
+        self.reset_diagnostic_sampling_state()
+        if hasattr(self, "events") and hasattr(self, "event_times"):
+            self.add_event(
+                "metrics_sampling_gap",
+                "Обнаружен перерыв в сборе показателей; серии нагрузки и тренды сброшены.",
+            )
+        return True
+
     def update_metrics(self):
 
         if not self.running:
             return
 
+        self.root.after(METRICS_INTERVAL, self.update_metrics)
         now = time.monotonic()
+        self.handle_metric_sampling_gap(now)
 
         try:
             self.raw_cpu = psutil.cpu_percent(interval=None)
@@ -1046,11 +1101,12 @@ class LiveMonitor:
             self.raw_ram = memory.percent
             self.available_ram = memory.available / (1024 ** 3)
         except Exception as error:
+            self.reset_diagnostic_sampling_state(status="insufficient_data")
+            self.last_metrics_update = now
             self.add_event(
                 "metrics_collection_error",
                 f"Не удалось получить системные показатели: {error}",
             )
-            self.root.after(METRICS_INTERVAL, self.update_metrics)
             return
 
         self.cpu_history.append(self.raw_cpu)
@@ -1117,11 +1173,6 @@ class LiveMonitor:
 
         self.last_metrics_update = now
 
-        self.root.after(
-            METRICS_INTERVAL,
-            self.update_metrics,
-        )
-
     # =====================================
     # МОНИТОРИНГ ПРОЦЕССОВ
     # =====================================
@@ -1131,6 +1182,7 @@ class LiveMonitor:
         if not self.running:
             return
 
+        self.root.after(PROCESS_INTERVAL, self.update_processes)
         try:
             self.process_snapshot = (
                 self.process_monitor.update(limit=10)
@@ -1166,11 +1218,6 @@ class LiveMonitor:
                 f"Ошибка мониторинга процессов: {error}",
             )
 
-        self.root.after(
-            PROCESS_INTERVAL,
-            self.update_processes,
-        )
-
     # =====================================
     # ОБНОВЛЕНИЕ ДИСКА
     # =====================================
@@ -1180,6 +1227,7 @@ class LiveMonitor:
         if not self.running:
             return
 
+        self.root.after(DISK_INTERVAL, self.update_disk)
         try:
             self.disk = psutil.disk_usage(self.system_drive)
             self.last_disk_update = time.monotonic()
@@ -1190,11 +1238,6 @@ class LiveMonitor:
                 "disk_monitor_error",
                 f"Не удалось прочитать системный диск {self.system_drive}: {error}",
             )
-
-        self.root.after(
-            DISK_INTERVAL,
-            self.update_disk,
-        )
 
     # =====================================
     # СОХРАНЕНИЕ ИСТОРИИ
@@ -1664,6 +1707,7 @@ class LiveMonitor:
         if not self.running:
             return
 
+        self.root.after(UI_INTERVAL, self.update_interface)
         self.display_cpu = self.animate_value(
             self.display_cpu,
             self.cpu,
@@ -1750,11 +1794,6 @@ class LiveMonitor:
 
         self.uptime_label.config(
             text=f"Время работы: {uptime}"
-        )
-
-        self.root.after(
-            UI_INTERVAL,
-            self.update_interface,
         )
 
     # =====================================
