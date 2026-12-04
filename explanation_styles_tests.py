@@ -47,6 +47,31 @@ class ExplanationStyleTests(unittest.TestCase):
         self.assertNotEqual(gamer["context_label"], professional["context_label"])
         self.assertEqual(source, original)
 
+    def test_technical_terms_are_adapted_to_the_selected_style(self):
+        diagnosis = {
+            "level": "warning",
+            "priority": 1,
+            "confidence": "medium",
+            "evidence": "CPU: 95%",
+        }
+
+        casual = adapt_explanation(diagnosis, "casual")
+        gamer = adapt_explanation(diagnosis, "gamer")
+        professional = adapt_explanation(diagnosis, "professional")
+
+        self.assertEqual(casual["evidence_label"], "Показатели")
+        self.assertEqual(gamer["evidence_label"], "Показатели ПК")
+        self.assertEqual(professional["evidence_label"], "Технические показатели")
+        self.assertEqual(casual["confidence_reason_label"], "Почему мы так считаем")
+        self.assertEqual(gamer["possible_cause_label"], "Что может создавать нагрузку")
+        self.assertEqual(professional["possible_cause_label"], "Предполагаемая техническая причина")
+
+        for adapted in (casual, gamer, professional):
+            self.assertEqual(adapted["level"], "warning")
+            self.assertEqual(adapted["priority"], 1)
+            self.assertEqual(adapted["confidence"], "medium")
+            self.assertEqual(adapted["evidence"], "CPU: 95%")
+
 
 if __name__ == "__main__":
     unittest.main()

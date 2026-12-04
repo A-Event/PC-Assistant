@@ -1645,7 +1645,7 @@ class LiveMonitor:
             output.append(f"{symbol} {prefix} {title}".strip())
 
             output.append(
-                f"Приоритет: "
+                f"{presentation['priority_label']}: "
                 f"{priority_names.get(diagnosis.get('priority'), 'Средний')} "
                 f"| {presentation['certainty_label']}: "
                 f"{confidence_names.get(diagnosis.get('confidence'), 'Средняя')}"
@@ -1656,11 +1656,17 @@ class LiveMonitor:
                 or diagnosis.get("confidence_reasons")
             )
             if confidence_reason:
-                output.append(f"Основание оценки: {confidence_reason}")
+                output.append(
+                    f"{presentation['confidence_reason_label']}: "
+                    f"{confidence_reason}"
+                )
 
             sources = diagnosis.get("sources", [])
             if sources:
-                output.append("Источники: " + ", ".join(map(str, sources)))
+                output.append(
+                    f"{presentation['sources_label']}: "
+                    + ", ".join(map(str, sources))
+                )
 
             explanation = self.format_diagnostic_value(
                 diagnosis.get("explanation")
@@ -1679,14 +1685,16 @@ class LiveMonitor:
             )
             if evidence:
                 output.append("")
-                output.append(f"Измерения: {evidence}")
+                output.append(f"{presentation['evidence_label']}: {evidence}")
 
             possible_cause = self.format_diagnostic_value(
                 diagnosis.get("possible_cause")
             )
             if possible_cause:
                 output.append("")
-                output.append(f"Возможная причина: {possible_cause}")
+                output.append(
+                    f"{presentation['possible_cause_label']}: {possible_cause}"
+                )
 
             actions = diagnosis.get("actions", [])
             if actions:
