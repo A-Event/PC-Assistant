@@ -11,7 +11,12 @@ The existing SQLite history remains the source of truth. Stage 2 reads it and
 supports rolling windows of 1 hour, 24 hours, and 7 days by default.
 
 Raw history is collected more frequently than long-term analysis needs.
-history.get_stage2_history() compacts it into five-minute buckets by default:
+history.get_stage2_history() first seeks only the requested lookback range
+(default: seven days relative to the newest saved sample) using SQLite
+expression indexes over UTC Unix timestamps. It then compacts the selected
+rows into five-minute buckets by default. This avoids re-reading the entire
+database on every one-minute dashboard refresh. The indexes work with
+existing databases and require no column migration or historical data rewrite:
 
 - System snapshots retain the worst observed CPU, RAM, disk utilization, and
   minimum available RAM / free disk space in each bucket.
@@ -82,8 +87,8 @@ long-term analysis does not run inside the regular high-frequency monitor loop.
 
 ## Remaining work
 
-1. Validate week-scale bucketed summaries against realistic saved-history
-   fixtures and older databases.
+1. Validate week-scale summaries against realistic data collected on a real
+   Windows device, including sparse sampling and long interruptions.
 2. Review the compacted process history and tune time-bucket / sample limits
    using actual collection behavior.
 3. Manually verify the long-term panel on Windows after it has accumulated

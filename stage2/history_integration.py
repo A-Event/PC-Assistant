@@ -1,8 +1,33 @@
 """Read-only entry point for running Stage 2 against saved application history."""
 
+import math
+
 from pc_assistant import history
 from pc_assistant.stage2.process_summaries import summarize_process_history
 from pc_assistant.stage2.system_patterns import summarize_system_history
+
+
+DEFAULT_LOOKBACK_SECONDS = 7 * 24 * 60 * 60
+
+
+def _lookback_for_windows(windows):
+    """Return enough source history to cover the longest requested window."""
+    if windows is None:
+        return DEFAULT_LOOKBACK_SECONDS
+    if not isinstance(windows, dict) or not windows:
+        raise ValueError("windows must be a non-empty mapping")
+
+    durations = []
+    for value in windows.values():
+        try:
+            duration = float(value)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("window durations must be positive numbers")
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("window durations must be positive numbers")
+        durations.append(duration)
+
+    return max(durations)
 
 
 def analyze_saved_history(
@@ -17,14 +42,16 @@ def analyze_saved_history(
 ):
     """Analyze compacted saved history without writing to the database.
 
-    SQLite reduces high-frequency snapshots to fixed time buckets first. This
-    keeps week-scale analytics bounded while preserving worst observed system
-    pressure and per-process-instance resource peaks.
+    SQLite first seeks only the requested rolling history range through
+    indexed UTC timestamp expressions, then reduces high-frequency snapshots
+    to fixed time buckets. The default range is seven days; custom analysis
+    windows automatically request enough history for the longest window.
     """
     history_data = history.get_stage2_history(
         bucket_seconds=bucket_seconds,
         system_limit=system_limit,
         process_limit=process_limit,
+        lookback_seconds=_lookback_for_windows(windows),
     )
     system_rows = history_data["system_rows"]
     process_rows = history_data["process_rows"]
@@ -36,6 +63,10 @@ def analyze_saved_history(
             "process_samples": len(process_rows),
             "process_identity_mode": source["process_identity_mode"],
             "bucket_seconds": source["bucket_seconds"],
+            "lookback_seconds": source.get(
+                "lookback_seconds",
+                _lookback_for_windows(windows),
+            ),
         },
         "system_patterns": summarize_system_history(
             system_rows,

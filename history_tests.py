@@ -336,6 +336,82 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             history.get_stage2_history(system_limit=100001)
 
+
+    def test_stage2_history_uses_indexed_lookback_range(self):
+        with closing(history.sqlite3.connect(self.database)) as connection:
+            connection.executemany("""
+                INSERT INTO system_snapshots (
+                    timestamp, cpu_percent, ram_percent, ram_available_gb,
+                    disk_percent, disk_free_gb
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """, [
+                ("2026-01-01T10:00:00+00:00", 20, 40, 8, 30, 200),
+                ("2026-01-01T11:30:00+00:00", 80, 85, 1, 90, 20),
+            ])
+            connection.executemany("""
+                INSERT INTO process_instance_snapshots (
+                    timestamp, process_name, process_pid, process_create_time,
+                    memory_mb, cpu_percent
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """, [
+                ("2026-01-01T10:00:00+00:00", "old.exe", 10, 1000, 100, 5),
+                ("2026-01-01T11:30:00+00:00", "current.exe", 20, 2000, 500, 35),
+            ])
+            connection.executemany("""
+                INSERT INTO process_snapshots (
+                    timestamp, process_name, memory_mb, cpu_percent
+                ) VALUES (?, ?, ?, ?)
+            """, [
+                ("2026-01-01T10:00:00+00:00", "old-legacy.exe", 100, 5),
+                ("2026-01-01T11:30:00+00:00", "current-legacy.exe", 300, 15),
+            ])
+            connection.commit()
+
+        result = history.get_stage2_history(
+            bucket_seconds=300,
+            lookback_seconds=60 * 60,
+        )
+
+        self.assertEqual(result["source"]["lookback_seconds"], 3600)
+        self.assertEqual(len(result["system_rows"]), 1)
+        self.assertEqual(
+            result["system_rows"][0]["timestamp"],
+            "2026-01-01T11:30:00Z",
+        )
+        self.assertEqual(result["system_rows"][0]["cpu_percent"], 80)
+        self.assertEqual(
+            {row["process_name"] for row in result["process_rows"]},
+            {"current.exe", "current-legacy.exe"},
+        )
+        self.assertEqual(result["source"]["process_identity_mode"], "mixed")
+
+    def test_database_initialization_adds_epoch_expression_indexes(self):
+        with closing(history.sqlite3.connect(self.database)) as connection:
+            index_names = {
+                row[0]
+                for row in connection.execute("""
+                    SELECT name
+                    FROM sqlite_master
+                    WHERE type = 'index'
+                """)
+            }
+
+        self.assertIn("idx_system_snapshots_epoch_expr", index_names)
+        self.assertIn("idx_process_snapshots_epoch_expr", index_names)
+        self.assertIn("idx_process_instance_epoch_expr", index_names)
+
+    def test_stage2_history_rejects_invalid_lookback(self):
+        for value in (0, -1, float("nan"), float("inf"), "not-a-number"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    history.get_stage2_history(lookback_seconds=value)
+
+    def test_stage2_history_rejects_excessive_lookback(self):
+        with self.assertRaises(ValueError):
+            history.get_stage2_history(
+                lookback_seconds=11 * 365 * 24 * 60 * 60
+            )
+
     def test_old_call_without_processes_still_works(self):
         result = history.record_and_compare(
             self.make_info()

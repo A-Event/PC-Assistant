@@ -28,6 +28,7 @@ class SavedHistoryIntegrationTests(unittest.TestCase):
                 "system_buckets": 1,
                 "process_buckets": 1,
                 "process_identity_mode": "pid_start_time",
+                "lookback_seconds": 30 * 24 * 60 * 60,
             },
         }
         with patch(
@@ -40,9 +41,11 @@ class SavedHistoryIntegrationTests(unittest.TestCase):
             bucket_seconds=300,
             system_limit=5000,
             process_limit=100000,
+            lookback_seconds=3600,
         )
         self.assertEqual(result["source"]["process_identity_mode"], "pid_start_time")
         self.assertEqual(result["source"]["bucket_seconds"], 300)
+        self.assertEqual(result["source"]["lookback_seconds"], 30 * 24 * 60 * 60)
         process = result["process_summaries"]["windows"]["1h"]["processes"][0]
         self.assertEqual(process["process_pid"], 123)
 
@@ -94,6 +97,38 @@ class SavedHistoryIntegrationTests(unittest.TestCase):
         self.assertEqual(result["system_patterns"]["windows"]["1h"]["status"], "insufficient_data")
         self.assertEqual(result["process_summaries"]["windows"]["1h"]["processes"], [])
 
+
+
+    def test_custom_window_requests_matching_source_lookback(self):
+        history_data = {
+            "system_rows": [],
+            "process_rows": [],
+            "source": {
+                "bucket_seconds": 300,
+                "system_buckets": 0,
+                "process_buckets": 0,
+                "process_identity_mode": "no_process_data",
+                "lookback_seconds": 30 * 24 * 60 * 60,
+            },
+        }
+        with patch(
+            "pc_assistant.stage2.history_integration.history.get_stage2_history",
+            return_value=history_data,
+        ) as reader:
+            result = analyze_saved_history(
+                windows={"30d": 30 * 24 * 60 * 60}
+            )
+
+        reader.assert_called_once_with(
+            bucket_seconds=300,
+            system_limit=5000,
+            process_limit=100000,
+            lookback_seconds=30 * 24 * 60 * 60,
+        )
+        self.assertEqual(
+            result["source"]["lookback_seconds"],
+            30 * 24 * 60 * 60,
+        )
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -167,6 +167,27 @@ def initialize_database():
                 CREATE INDEX IF NOT EXISTS idx_process_instance_name_time
                 ON process_instance_snapshots (process_name, timestamp)
             """)
+            # These expression indexes match the UTC-epoch conversion used by
+            # Stage 2. They work with existing databases and automatically
+            # include new rows without a schema migration or data backfill.
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_system_snapshots_epoch_expr
+                ON system_snapshots (
+                    CAST(strftime('%s', timestamp) AS INTEGER)
+                )
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_process_snapshots_epoch_expr
+                ON process_snapshots (
+                    CAST(strftime('%s', timestamp) AS INTEGER)
+                )
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_process_instance_epoch_expr
+                ON process_instance_snapshots (
+                    CAST(strftime('%s', timestamp) AS INTEGER)
+                )
+            """)
 
 
 def _calculate_trend(values, threshold=TREND_THRESHOLD):
@@ -619,6 +640,7 @@ def get_stage2_history(
     bucket_seconds=300,
     system_limit=5000,
     process_limit=100000,
+    lookback_seconds=7 * 24 * 60 * 60,
 ):
     """Return compact UTC-bucketed rows for long-term analytics.
 
@@ -627,14 +649,20 @@ def get_stage2_history(
     Process rows retain the maximum CPU and memory values per process
     instance. Non-duplicate legacy name-only observations are retained beside
     modern instance records, so history collected before the schema upgrade is
-    not discarded. This method is read-only and never rewrites old history.
+    not discarded. The scan is bounded to the requested lookback relative to
+    the newest saved sample. Indexed timestamp expressions avoid a full-table
+    scan on every refresh. This method is read-only and never rewrites history.
     """
     try:
         bucket_seconds = int(bucket_seconds)
         system_limit = int(system_limit)
         process_limit = int(process_limit)
+        lookback_seconds = float(lookback_seconds)
     except (TypeError, ValueError, OverflowError):
-        raise ValueError("bucket_seconds and limits must be positive integers")
+        raise ValueError(
+            "bucket_seconds and limits must be positive integers; "
+            "lookback_seconds must be a positive number"
+        )
 
     if bucket_seconds <= 0 or system_limit <= 0 or process_limit <= 0:
         raise ValueError("bucket_seconds and limits must be positive integers")
@@ -642,10 +670,42 @@ def get_stage2_history(
         raise ValueError("bucket_seconds must not exceed one day")
     if system_limit > 100000 or process_limit > 500000:
         raise ValueError("history limits exceed the safe maximum")
+    if not math.isfinite(lookback_seconds) or lookback_seconds <= 0:
+        raise ValueError("lookback_seconds must be a positive finite number")
+    if lookback_seconds > 10 * 365 * 24 * 60 * 60:
+        raise ValueError("lookback_seconds exceeds the ten-year safety limit")
+    lookback_seconds = max(1, int(math.ceil(lookback_seconds)))
 
     initialize_database()
     with closing(_connect()) as connection:
         connection.row_factory = sqlite3.Row
+
+        # Use the newest timestamp across all three history tables as the
+        # analysis anchor. Stage 2 trends are relative to the newest saved
+        # observation, not the current wall-clock time, so offline/stale
+        # histories remain analyzable without being presented as current.
+        latest_epochs = []
+        for table_name in (
+            "system_snapshots",
+            "process_instance_snapshots",
+            "process_snapshots",
+        ):
+            latest = connection.execute(f"""
+                SELECT CAST(strftime('%s', timestamp) AS INTEGER)
+                FROM {table_name}
+                WHERE CAST(strftime('%s', timestamp) AS INTEGER) IS NOT NULL
+                ORDER BY CAST(strftime('%s', timestamp) AS INTEGER) DESC
+                LIMIT 1
+            """).fetchone()
+            if latest is not None and latest[0] is not None:
+                latest_epochs.append(int(latest[0]))
+
+        latest_epoch = max(latest_epochs) if latest_epochs else None
+        cutoff_epoch = (
+            latest_epoch - lookback_seconds
+            if latest_epoch is not None
+            else None
+        )
 
         system_rows = connection.execute("""
             SELECT *
@@ -675,7 +735,7 @@ def get_stage2_history(
                         disk_percent,
                         disk_free_gb
                     FROM system_snapshots
-                    WHERE strftime('%s', timestamp) IS NOT NULL
+                    WHERE CAST(strftime('%s', timestamp) AS INTEGER) >= ?
                 )
                 GROUP BY bucket_epoch
                 ORDER BY bucket_epoch DESC
@@ -685,6 +745,7 @@ def get_stage2_history(
         """, (
             bucket_seconds,
             bucket_seconds,
+            cutoff_epoch,
             system_limit,
         )).fetchall()
 
@@ -716,7 +777,7 @@ def get_stage2_history(
                         memory_mb,
                         cpu_percent
                     FROM process_instance_snapshots
-                    WHERE strftime('%s', timestamp) IS NOT NULL
+                    WHERE CAST(strftime('%s', timestamp) AS INTEGER) >= ?
                 )
                 GROUP BY
                     bucket_epoch,
@@ -738,6 +799,7 @@ def get_stage2_history(
         """, (
             bucket_seconds,
             bucket_seconds,
+            cutoff_epoch,
             process_limit,
         )).fetchall()
 
@@ -765,7 +827,7 @@ def get_stage2_history(
                         legacy.memory_mb,
                         legacy.cpu_percent
                     FROM process_snapshots AS legacy
-                    WHERE strftime('%s', legacy.timestamp) IS NOT NULL
+                    WHERE CAST(strftime('%s', legacy.timestamp) AS INTEGER) >= ?
                       AND NOT EXISTS (
                           SELECT 1
                           FROM process_instance_snapshots AS modern
@@ -781,6 +843,7 @@ def get_stage2_history(
         """, (
             bucket_seconds,
             bucket_seconds,
+            cutoff_epoch,
             process_limit,
         )).fetchall()
 
@@ -811,6 +874,7 @@ def get_stage2_history(
         "process_rows": process_rows,
         "source": {
             "bucket_seconds": bucket_seconds,
+            "lookback_seconds": lookback_seconds,
             "system_buckets": len(system_rows),
             "process_buckets": len(process_rows),
             "process_identity_mode": process_identity_mode,
