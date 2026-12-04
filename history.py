@@ -163,6 +163,10 @@ def initialize_database():
                     process_name, process_pid, process_create_time, timestamp
                 )
             """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_process_instance_name_time
+                ON process_instance_snapshots (process_name, timestamp)
+            """)
 
 
 def _calculate_trend(values, threshold=TREND_THRESHOLD):
@@ -609,6 +613,209 @@ def get_process_instance_history(
         rows = connection.execute(query, tuple(parameters)).fetchall()
 
     return [dict(row) for row in reversed(rows)]
+
+
+def get_stage2_history(
+    bucket_seconds=300,
+    system_limit=5000,
+    process_limit=100000,
+):
+    """Return compact UTC-bucketed rows for long-term analytics.
+
+    Within each bucket, system metrics retain the worst observed pressure:
+    maximum CPU/RAM/disk utilization and minimum available RAM/disk space.
+    Process rows retain the maximum CPU and memory values per process
+    instance. Non-duplicate legacy name-only observations are retained beside
+    modern instance records, so history collected before the schema upgrade is
+    not discarded. This method is read-only and never rewrites old history.
+    """
+    try:
+        bucket_seconds = int(bucket_seconds)
+        system_limit = int(system_limit)
+        process_limit = int(process_limit)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("bucket_seconds and limits must be positive integers")
+
+    if bucket_seconds <= 0 or system_limit <= 0 or process_limit <= 0:
+        raise ValueError("bucket_seconds and limits must be positive integers")
+    if bucket_seconds > 24 * 60 * 60:
+        raise ValueError("bucket_seconds must not exceed one day")
+    if system_limit > 100000 or process_limit > 500000:
+        raise ValueError("history limits exceed the safe maximum")
+
+    initialize_database()
+    with closing(_connect()) as connection:
+        connection.row_factory = sqlite3.Row
+
+        system_rows = connection.execute("""
+            SELECT *
+            FROM (
+                SELECT
+                    bucket_epoch,
+                    strftime(
+                        '%Y-%m-%dT%H:%M:%SZ',
+                        bucket_epoch,
+                        'unixepoch'
+                    ) AS timestamp,
+                    MAX(cpu_percent) AS cpu_percent,
+                    MAX(ram_percent) AS ram_percent,
+                    MIN(ram_available_gb) AS ram_available_gb,
+                    MAX(disk_percent) AS disk_percent,
+                    MIN(disk_free_gb) AS disk_free_gb,
+                    COUNT(*) AS source_samples
+                FROM (
+                    SELECT
+                        (
+                            CAST(strftime('%s', timestamp) AS INTEGER)
+                            / ?
+                        ) * ? AS bucket_epoch,
+                        cpu_percent,
+                        ram_percent,
+                        ram_available_gb,
+                        disk_percent,
+                        disk_free_gb
+                    FROM system_snapshots
+                    WHERE strftime('%s', timestamp) IS NOT NULL
+                )
+                GROUP BY bucket_epoch
+                ORDER BY bucket_epoch DESC
+                LIMIT ?
+            )
+            ORDER BY bucket_epoch ASC
+        """, (
+            bucket_seconds,
+            bucket_seconds,
+            system_limit,
+        )).fetchall()
+
+        instance_rows = connection.execute("""
+            SELECT *
+            FROM (
+                SELECT
+                    bucket_epoch,
+                    strftime(
+                        '%Y-%m-%dT%H:%M:%SZ',
+                        bucket_epoch,
+                        'unixepoch'
+                    ) AS timestamp,
+                    process_name,
+                    process_pid,
+                    process_create_time,
+                    MAX(memory_mb) AS memory_mb,
+                    MAX(cpu_percent) AS cpu_percent,
+                    COUNT(*) AS source_samples
+                FROM (
+                    SELECT
+                        (
+                            CAST(strftime('%s', timestamp) AS INTEGER)
+                            / ?
+                        ) * ? AS bucket_epoch,
+                        process_name,
+                        process_pid,
+                        process_create_time,
+                        memory_mb,
+                        cpu_percent
+                    FROM process_instance_snapshots
+                    WHERE strftime('%s', timestamp) IS NOT NULL
+                )
+                GROUP BY
+                    bucket_epoch,
+                    process_name,
+                    process_pid,
+                    process_create_time
+                ORDER BY
+                    bucket_epoch DESC,
+                    process_name ASC,
+                    process_pid ASC,
+                    process_create_time ASC
+                LIMIT ?
+            )
+            ORDER BY
+                bucket_epoch ASC,
+                process_name ASC,
+                process_pid ASC,
+                process_create_time ASC
+        """, (
+            bucket_seconds,
+            bucket_seconds,
+            process_limit,
+        )).fetchall()
+
+        legacy_rows = connection.execute("""
+            SELECT *
+            FROM (
+                SELECT
+                    bucket_epoch,
+                    strftime(
+                        '%Y-%m-%dT%H:%M:%SZ',
+                        bucket_epoch,
+                        'unixepoch'
+                    ) AS timestamp,
+                    process_name,
+                    MAX(memory_mb) AS memory_mb,
+                    MAX(cpu_percent) AS cpu_percent,
+                    COUNT(*) AS source_samples
+                FROM (
+                    SELECT
+                        (
+                            CAST(strftime('%s', legacy.timestamp) AS INTEGER)
+                            / ?
+                        ) * ? AS bucket_epoch,
+                        legacy.process_name,
+                        legacy.memory_mb,
+                        legacy.cpu_percent
+                    FROM process_snapshots AS legacy
+                    WHERE strftime('%s', legacy.timestamp) IS NOT NULL
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM process_instance_snapshots AS modern
+                          WHERE modern.process_name = legacy.process_name
+                            AND modern.timestamp = legacy.timestamp
+                      )
+                )
+                GROUP BY bucket_epoch, process_name
+                ORDER BY bucket_epoch DESC, process_name ASC
+                LIMIT ?
+            )
+            ORDER BY bucket_epoch ASC, process_name ASC
+        """, (
+            bucket_seconds,
+            bucket_seconds,
+            process_limit,
+        )).fetchall()
+
+        instance_process_rows = [dict(row) for row in instance_rows]
+        legacy_process_rows = [dict(row) for row in legacy_rows]
+        process_rows = instance_process_rows + legacy_process_rows
+
+        if instance_process_rows and legacy_process_rows:
+            process_identity_mode = "mixed"
+        elif instance_process_rows:
+            process_identity_mode = "pid_start_time"
+        elif legacy_process_rows:
+            process_identity_mode = "legacy_name_only"
+        else:
+            process_identity_mode = "no_process_data"
+
+        process_rows.sort(
+            key=lambda row: (
+                row.get("timestamp", ""),
+                row.get("process_name", "").casefold(),
+                row.get("process_pid") or 0,
+            )
+        )
+        process_rows = process_rows[-process_limit:]
+
+    return {
+        "system_rows": [dict(row) for row in system_rows],
+        "process_rows": process_rows,
+        "source": {
+            "bucket_seconds": bucket_seconds,
+            "system_buckets": len(system_rows),
+            "process_buckets": len(process_rows),
+            "process_identity_mode": process_identity_mode,
+        },
+    }
 
 
 def analyze_process_history(process_name, limit=500):

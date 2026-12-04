@@ -6,36 +6,36 @@ from pc_assistant.stage2.system_patterns import summarize_system_history
 
 
 def analyze_saved_history(
+    bucket_seconds=300,
     system_limit=5000,
-    process_limit=20000,
+    process_limit=100000,
     windows=None,
     system_thresholds=None,
     cpu_high_threshold=20.0,
     memory_high_threshold_mb=512.0,
     top_n=10,
 ):
-    """Read existing history and return Stage 2 summaries without writing data.
+    """Analyze compacted saved history without writing to the database.
 
-    New per-instance rows are preferred. If none exist (for example, on an
-    installation that has not yet collected data after the schema upgrade),
-    the function falls back to the legacy name-aggregated process history.
+    SQLite reduces high-frequency snapshots to fixed time buckets first. This
+    keeps week-scale analytics bounded while preserving worst observed system
+    pressure and per-process-instance resource peaks.
     """
-    system_rows = history.get_history(limit=system_limit)
-    process_rows = history.get_process_instance_history(limit=process_limit)
-
-    if process_rows:
-        process_identity_mode = "pid_start_time"
-    else:
-        process_rows = history.get_process_history(limit=process_limit)
-        process_identity_mode = (
-            "legacy_name_only" if process_rows else "no_process_data"
-        )
+    history_data = history.get_stage2_history(
+        bucket_seconds=bucket_seconds,
+        system_limit=system_limit,
+        process_limit=process_limit,
+    )
+    system_rows = history_data["system_rows"]
+    process_rows = history_data["process_rows"]
+    source = history_data["source"]
 
     return {
         "source": {
             "system_samples": len(system_rows),
             "process_samples": len(process_rows),
-            "process_identity_mode": process_identity_mode,
+            "process_identity_mode": source["process_identity_mode"],
+            "bucket_seconds": source["bucket_seconds"],
         },
         "system_patterns": summarize_system_history(
             system_rows,

@@ -1,6 +1,8 @@
 
 import tkinter as tk
 from tkinter import ttk
+import queue
+import threading
 import time
 import psutil
 
@@ -25,6 +27,8 @@ from pc_assistant.recommendations import build_recommendation_guidance
 from pc_assistant.system_correlations import SystemCorrelationAnalyzer
 from pc_assistant.system_info import get_system_drive, get_system_info
 from pc_assistant.user_profiles import get_profile_limits
+from pc_assistant.stage2.history_integration import analyze_saved_history
+from pc_assistant.stage2.presentation import format_long_term_summary
 
 
 # =====================================
@@ -47,6 +51,7 @@ PROCESS_DATA_MAX_AGE = 2.5
 DIAGNOSTIC_WARMUP_SECONDS = 24.0
 DIAGNOSTIC_WARMUP_SAMPLES = 24
 ANALYTICS_REFRESH_SECONDS = 15.0
+STAGE2_ANALYTICS_REFRESH_SECONDS = 60.0
 
 
 class LiveMonitor:
@@ -66,6 +71,10 @@ class LiveMonitor:
             facts=self.device_facts,
         )
         self.last_analytics_update = 0.0
+        self.last_stage2_analytics_update = 0.0
+        self.stage2_analytics_queue = queue.Queue(maxsize=1)
+        self.stage2_analytics_running = False
+        self.stage2_analytics_thread = None
         self.system_drive = get_system_drive()
 
         self.root = tk.Tk()
@@ -383,6 +392,35 @@ class LiveMonitor:
         )
         self.analytics_label.pack(fill="x", pady=(5, 0))
 
+        # Долгосрочная аналитика второго этапа
+        stage2_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+        stage2_frame.pack(fill="x", padx=20, pady=5)
+
+        tk.Label(
+            stage2_frame,
+            text="ДОЛГОСРОЧНАЯ АНАЛИТИКА",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.stage2_analytics_label = tk.Label(
+            stage2_frame,
+            text="Подготовка анализа сохранённой истории...",
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+            wraplength=800,
+        )
+        self.stage2_analytics_label.pack(fill="x", pady=(5, 0))
+
         # Диагностика
 
         diagnosis_frame = tk.Frame(
@@ -647,6 +685,92 @@ class LiveMonitor:
                 text=f"Историческая аналитика временно недоступна: {error}"
             )
             self.last_analytics_update = now
+
+    def refresh_stage2_analytics(self, now=None, force=False):
+        """Start Stage 2 analytics off the Tkinter UI thread."""
+        if now is None:
+            now = time.monotonic()
+
+        if not getattr(self, "running", False):
+            return
+        if getattr(self, "stage2_analytics_running", False):
+            return
+        if (
+            not force
+            and now - getattr(self, "last_stage2_analytics_update", 0.0)
+            < STAGE2_ANALYTICS_REFRESH_SECONDS
+        ):
+            return
+
+        self.last_stage2_analytics_update = now
+        self.stage2_analytics_running = True
+
+        label = getattr(self, "stage2_analytics_label", None)
+        if label is not None:
+            label.config(
+                text="Анализ истории за часы и дни выполняется в фоновом режиме..."
+            )
+
+        worker = threading.Thread(
+            target=self._collect_stage2_analytics,
+            name="PCAssistant-Stage2Analytics",
+            daemon=True,
+        )
+        self.stage2_analytics_thread = worker
+        try:
+            worker.start()
+        except RuntimeError as error:
+            self.stage2_analytics_running = False
+            self.stage2_analytics_thread = None
+            if label is not None:
+                label.config(
+                    text=f"Не удалось запустить долгосрочную аналитику: {error}"
+                )
+
+    def _collect_stage2_analytics(self):
+        """Worker target: perform database reads and calculations only."""
+        try:
+            result = analyze_saved_history()
+            message = (True, result)
+        except Exception as error:
+            message = (False, str(error))
+
+        try:
+            self.stage2_analytics_queue.put_nowait(message)
+        except queue.Full:
+            # The UI will consume the already queued result on its next tick.
+            pass
+
+    def poll_stage2_analytics_result(self):
+        """Apply a completed worker result on the Tkinter main thread."""
+        result_queue = getattr(self, "stage2_analytics_queue", None)
+        if result_queue is None:
+            return
+
+        try:
+            succeeded, payload = result_queue.get_nowait()
+        except queue.Empty:
+            return
+
+        self.stage2_analytics_running = False
+        self.stage2_analytics_thread = None
+
+        if not getattr(self, "running", False):
+            return
+
+        label = getattr(self, "stage2_analytics_label", None)
+        if label is None:
+            return
+
+        if succeeded:
+            label.config(text=format_long_term_summary(payload))
+        else:
+            label.config(
+                text=(
+                    "Долгосрочная аналитика временно недоступна: "
+                    f"{payload}"
+                )
+            )
 
     def create_metric(self, parent, name, style_name):
 
@@ -1360,6 +1484,8 @@ class LiveMonitor:
         )
 
         self.refresh_historical_analytics()
+        self.poll_stage2_analytics_result()
+        self.refresh_stage2_analytics()
 
         ram_text = "\n".join(
             f"{item['name'][:22]:22} "

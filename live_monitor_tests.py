@@ -1,4 +1,5 @@
 
+import queue
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -311,6 +312,123 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
                 "signal_correlation",
             ],
         )
+
+    def test_stage2_analytics_runs_in_worker_and_updates_ui_on_poll(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor.last_stage2_analytics_update = 0.0
+        monitor.stage2_analytics_queue = queue.Queue(maxsize=1)
+        monitor.stage2_analytics_running = False
+        monitor.stage2_analytics_thread = None
+
+        class FakeLabel:
+            def __init__(self):
+                self.text = ""
+
+            def config(self, **kwargs):
+                self.text = kwargs.get("text", self.text)
+
+        class ImmediateThread:
+            def __init__(self, target, name=None, daemon=None):
+                self.target = target
+                self.name = name
+                self.daemon = daemon
+
+            def start(self):
+                self.target()
+
+        label = FakeLabel()
+        monitor.stage2_analytics_label = label
+
+        with patch(
+            "pc_assistant.live_monitor.threading.Thread",
+            ImmediateThread,
+        ), patch(
+            "pc_assistant.live_monitor.analyze_saved_history",
+            return_value={"sample": "result"},
+        ) as analyze_mock, patch(
+            "pc_assistant.live_monitor.format_long_term_summary",
+            return_value="Stage 2 analytics ready",
+        ) as format_mock:
+            monitor.refresh_stage2_analytics(now=100)
+            self.assertTrue(monitor.stage2_analytics_running)
+            self.assertIn("выполняется", label.text)
+
+            monitor.poll_stage2_analytics_result()
+
+        analyze_mock.assert_called_once_with()
+        format_mock.assert_called_once_with({"sample": "result"})
+        self.assertEqual(label.text, "Stage 2 analytics ready")
+        self.assertFalse(monitor.stage2_analytics_running)
+        self.assertIsNone(monitor.stage2_analytics_thread)
+
+    def test_stage2_worker_failure_is_reported_without_crashing_ui(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor.last_stage2_analytics_update = 0.0
+        monitor.stage2_analytics_queue = queue.Queue(maxsize=1)
+        monitor.stage2_analytics_running = False
+
+        class FakeLabel:
+            text = ""
+
+            def config(self, **kwargs):
+                self.text = kwargs.get("text", self.text)
+
+        class ImmediateThread:
+            def __init__(self, target, **kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        label = FakeLabel()
+        monitor.stage2_analytics_label = label
+
+        with patch(
+            "pc_assistant.live_monitor.threading.Thread",
+            ImmediateThread,
+        ), patch(
+            "pc_assistant.live_monitor.analyze_saved_history",
+            side_effect=RuntimeError("database unavailable"),
+        ):
+            monitor.refresh_stage2_analytics(now=100)
+            monitor.poll_stage2_analytics_result()
+
+        self.assertIn("database unavailable", label.text)
+        self.assertFalse(monitor.stage2_analytics_running)
+
+    def test_stage2_refresh_is_throttled_while_worker_is_active(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor.last_stage2_analytics_update = 0.0
+        monitor.stage2_analytics_running = True
+        monitor.stage2_analytics_queue = queue.Queue(maxsize=1)
+
+        with patch(
+            "pc_assistant.live_monitor.threading.Thread"
+        ) as thread_mock:
+            monitor.refresh_stage2_analytics(now=100)
+        thread_mock.assert_not_called()
+
+    def test_stage2_results_are_ignored_after_monitor_stops(self):
+        monitor = self.make_monitor()
+        monitor.running = False
+        monitor.stage2_analytics_queue = queue.Queue(maxsize=1)
+        monitor.stage2_analytics_queue.put((True, {"result": True}))
+        monitor.stage2_analytics_running = True
+
+        class FakeLabel:
+            text = ""
+
+            def config(self, **kwargs):
+                self.text = kwargs.get("text", self.text)
+
+        monitor.stage2_analytics_label = FakeLabel()
+        monitor.poll_stage2_analytics_result()
+
+        self.assertEqual(monitor.stage2_analytics_label.text, "")
+        self.assertFalse(monitor.stage2_analytics_running)
 
     def test_engine_receives_all_signal_sources(self):
         monitor = self.make_monitor()

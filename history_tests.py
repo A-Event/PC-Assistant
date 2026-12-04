@@ -209,6 +209,133 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(rows[0]["memory_mb"], 300)
         self.assertEqual(history.get_process_instance_history(), [])
 
+    def test_stage2_history_aggregates_worst_system_values_by_time_bucket(self):
+        rows = [
+            ("2026-01-01T00:01:00+00:00", 30, 50, 8, 40, 200),
+            ("2026-01-01T00:04:59+00:00", 95, 92, 0.4, 97, 8),
+            ("2026-01-01T00:06:00+00:00", 45, 60, 6, 55, 150),
+        ]
+        with closing(history.sqlite3.connect(self.database)) as connection:
+            connection.executemany("""
+                INSERT INTO system_snapshots (
+                    timestamp, cpu_percent, ram_percent, ram_available_gb,
+                    disk_percent, disk_free_gb
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """, rows)
+            connection.commit()
+
+        result = history.get_stage2_history(bucket_seconds=300)
+        system = result["system_rows"]
+
+        self.assertEqual(len(system), 2)
+        self.assertEqual(system[0]["timestamp"], "2026-01-01T00:00:00Z")
+        self.assertEqual(system[0]["cpu_percent"], 95)
+        self.assertEqual(system[0]["ram_percent"], 92)
+        self.assertEqual(system[0]["ram_available_gb"], 0.4)
+        self.assertEqual(system[0]["disk_percent"], 97)
+        self.assertEqual(system[0]["disk_free_gb"], 8)
+        self.assertEqual(system[0]["source_samples"], 2)
+        self.assertEqual(system[1]["timestamp"], "2026-01-01T00:05:00Z")
+
+    def test_stage2_history_keeps_process_instances_separate_per_bucket(self):
+        system_time = "2026-01-01T00:04:00+00:00"
+        process_rows = [
+            (system_time, "worker.exe", 101, 1000.0, 100, 10),
+            ("2026-01-01T00:02:00+00:00", "worker.exe", 101, 1000.0, 220, 25),
+            (system_time, "worker.exe", 202, 2000.0, 600, 55),
+            ("2026-01-01T00:06:00+00:00", "worker.exe", 101, 1000.0, 300, 30),
+        ]
+        with closing(history.sqlite3.connect(self.database)) as connection:
+            connection.executemany("""
+                INSERT INTO process_instance_snapshots (
+                    timestamp, process_name, process_pid, process_create_time,
+                    memory_mb, cpu_percent
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """, process_rows)
+            connection.commit()
+
+        result = history.get_stage2_history(bucket_seconds=300)
+        processes = result["process_rows"]
+
+        self.assertEqual(result["source"]["process_identity_mode"], "pid_start_time")
+        self.assertEqual(len(processes), 3)
+        first_bucket = [
+            row for row in processes
+            if row["timestamp"] == "2026-01-01T00:00:00Z"
+        ]
+        self.assertEqual(len(first_bucket), 2)
+        pid_101 = next(row for row in first_bucket if row["process_pid"] == 101)
+        self.assertEqual(pid_101["memory_mb"], 220)
+        self.assertEqual(pid_101["cpu_percent"], 25)
+        self.assertEqual(pid_101["source_samples"], 2)
+
+    def test_stage2_history_uses_legacy_name_only_rows_when_instance_table_empty(self):
+        with closing(history.sqlite3.connect(self.database)) as connection:
+            connection.executemany("""
+                INSERT INTO process_snapshots (
+                    timestamp, process_name, memory_mb, cpu_percent
+                ) VALUES (?, ?, ?, ?)
+            """, [
+                ("2026-01-01T00:01:00+00:00", "legacy.exe", 100, 5),
+                ("2026-01-01T00:04:00+00:00", "legacy.exe", 250, 12),
+            ])
+            connection.commit()
+
+        result = history.get_stage2_history(bucket_seconds=300)
+
+        self.assertEqual(result["source"]["process_identity_mode"], "legacy_name_only")
+        self.assertEqual(len(result["process_rows"]), 1)
+        self.assertEqual(result["process_rows"][0]["process_name"], "legacy.exe")
+        self.assertEqual(result["process_rows"][0]["memory_mb"], 250)
+        self.assertNotIn("process_pid", result["process_rows"][0])
+
+    def test_stage2_history_combines_non_duplicate_legacy_and_pid_records(self):
+        with closing(history.sqlite3.connect(self.database)) as connection:
+            connection.executemany("""
+                INSERT INTO process_snapshots (
+                    timestamp, process_name, memory_mb, cpu_percent
+                ) VALUES (?, ?, ?, ?)
+            """, [
+                ("2026-01-01T00:01:00+00:00", "worker.exe", 100, 5),
+                ("2026-01-01T00:06:00+00:00", "worker.exe", 200, 8),
+            ])
+            connection.execute("""
+                INSERT INTO process_instance_snapshots (
+                    timestamp, process_name, process_pid, process_create_time,
+                    memory_mb, cpu_percent
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                "2026-01-01T00:06:00+00:00",
+                "worker.exe",
+                101,
+                1000.0,
+                200,
+                8,
+            ))
+            connection.commit()
+
+        result = history.get_stage2_history(bucket_seconds=300)
+        self.assertEqual(result["source"]["process_identity_mode"], "mixed")
+        self.assertEqual(len(result["process_rows"]), 2)
+        legacy = next(
+            row for row in result["process_rows"]
+            if row["timestamp"] == "2026-01-01T00:00:00Z"
+        )
+        modern = next(
+            row for row in result["process_rows"]
+            if row["timestamp"] == "2026-01-01T00:05:00Z"
+        )
+        self.assertNotIn("process_pid", legacy)
+        self.assertEqual(modern["process_pid"], 101)
+
+    def test_stage2_history_rejects_unsafe_bucket_and_limit_values(self):
+        with self.assertRaises(ValueError):
+            history.get_stage2_history(bucket_seconds=0)
+        with self.assertRaises(ValueError):
+            history.get_stage2_history(bucket_seconds=2 * 24 * 60 * 60)
+        with self.assertRaises(ValueError):
+            history.get_stage2_history(system_limit=100001)
+
     def test_old_call_without_processes_still_works(self):
         result = history.record_and_compare(
             self.make_info()

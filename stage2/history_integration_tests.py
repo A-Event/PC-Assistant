@@ -6,13 +6,13 @@ from pc_assistant.stage2.history_integration import analyze_saved_history
 
 class SavedHistoryIntegrationTests(unittest.TestCase):
 
-    def test_prefers_pid_identified_process_history(self):
+    def test_runs_analytics_from_compacted_pid_identified_history(self):
         system_rows = [
-            {"timestamp": "2026-01-01T00:00:00+00:00", "cpu_percent": 20}
+            {"timestamp": "2026-01-01T00:00:00Z", "cpu_percent": 20}
         ]
         process_rows = [
             {
-                "timestamp": "2026-01-01T00:00:00+00:00",
+                "timestamp": "2026-01-01T00:00:00Z",
                 "process_name": "app.exe",
                 "process_pid": 123,
                 "process_create_time": 1000.0,
@@ -20,41 +20,51 @@ class SavedHistoryIntegrationTests(unittest.TestCase):
                 "cpu_percent": 5,
             }
         ]
+        history_data = {
+            "system_rows": system_rows,
+            "process_rows": process_rows,
+            "source": {
+                "bucket_seconds": 300,
+                "system_buckets": 1,
+                "process_buckets": 1,
+                "process_identity_mode": "pid_start_time",
+            },
+        }
         with patch(
-            "pc_assistant.stage2.history_integration.history.get_history",
-            return_value=system_rows,
-        ), patch(
-            "pc_assistant.stage2.history_integration.history.get_process_instance_history",
-            return_value=process_rows,
-        ) as instance_reader, patch(
-            "pc_assistant.stage2.history_integration.history.get_process_history"
-        ) as legacy_reader:
+            "pc_assistant.stage2.history_integration.history.get_stage2_history",
+            return_value=history_data,
+        ) as reader:
             result = analyze_saved_history(windows={"1h": 3600})
 
+        reader.assert_called_once_with(
+            bucket_seconds=300,
+            system_limit=5000,
+            process_limit=100000,
+        )
         self.assertEqual(result["source"]["process_identity_mode"], "pid_start_time")
-        self.assertEqual(result["source"]["process_samples"], 1)
-        instance_reader.assert_called_once()
-        legacy_reader.assert_not_called()
+        self.assertEqual(result["source"]["bucket_seconds"], 300)
         process = result["process_summaries"]["windows"]["1h"]["processes"][0]
         self.assertEqual(process["process_pid"], 123)
 
-    def test_falls_back_to_legacy_rows_when_no_instance_data_exists(self):
-        system_rows = [{"timestamp": "2026-01-01T00:00:00+00:00"}]
-        legacy_rows = [{
-            "timestamp": "2026-01-01T00:00:00+00:00",
-            "process_name": "legacy.exe",
-            "memory_mb": 100,
-            "cpu_percent": 2,
-        }]
+    def test_legacy_rows_are_reported_as_name_only(self):
+        history_data = {
+            "system_rows": [{"timestamp": "2026-01-01T00:00:00Z"}],
+            "process_rows": [{
+                "timestamp": "2026-01-01T00:00:00Z",
+                "process_name": "legacy.exe",
+                "memory_mb": 100,
+                "cpu_percent": 2,
+            }],
+            "source": {
+                "bucket_seconds": 300,
+                "system_buckets": 1,
+                "process_buckets": 1,
+                "process_identity_mode": "legacy_name_only",
+            },
+        }
         with patch(
-            "pc_assistant.stage2.history_integration.history.get_history",
-            return_value=system_rows,
-        ), patch(
-            "pc_assistant.stage2.history_integration.history.get_process_instance_history",
-            return_value=[],
-        ), patch(
-            "pc_assistant.stage2.history_integration.history.get_process_history",
-            return_value=legacy_rows,
+            "pc_assistant.stage2.history_integration.history.get_stage2_history",
+            return_value=history_data,
         ):
             result = analyze_saved_history(windows={"1h": 3600})
 
@@ -64,15 +74,19 @@ class SavedHistoryIntegrationTests(unittest.TestCase):
         self.assertEqual(process["process_name"], "legacy.exe")
 
     def test_empty_database_returns_insufficient_summaries(self):
+        history_data = {
+            "system_rows": [],
+            "process_rows": [],
+            "source": {
+                "bucket_seconds": 300,
+                "system_buckets": 0,
+                "process_buckets": 0,
+                "process_identity_mode": "no_process_data",
+            },
+        }
         with patch(
-            "pc_assistant.stage2.history_integration.history.get_history",
-            return_value=[],
-        ), patch(
-            "pc_assistant.stage2.history_integration.history.get_process_instance_history",
-            return_value=[],
-        ), patch(
-            "pc_assistant.stage2.history_integration.history.get_process_history",
-            return_value=[],
+            "pc_assistant.stage2.history_integration.history.get_stage2_history",
+            return_value=history_data,
         ):
             result = analyze_saved_history(windows={"1h": 3600})
 
