@@ -87,6 +87,7 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("system_snapshots", tables)
         self.assertIn("process_snapshots", tables)
         self.assertIn("process_instance_snapshots", tables)
+        self.assertIn("load_context_snapshots", tables)
 
     def test_record_and_read_system_history(self):
         result = history.record_and_compare(
@@ -411,6 +412,88 @@ class HistoryTests(unittest.TestCase):
             history.get_stage2_history(
                 lookback_seconds=11 * 365 * 24 * 60 * 60
             )
+
+
+    def test_load_context_is_saved_with_system_snapshot(self):
+        observation = {
+            "context": "low_load",
+            "confidence": "medium",
+            "tracker_status": "stable",
+            "samples": 120,
+            "coverage_ratio": 0.95,
+            "max_gap_seconds": 0.5,
+        }
+        result = history.record_and_compare(
+            self.make_info(cpu=12, ram=45),
+            load_context=observation,
+        )
+        rows = history.get_device_context_history()
+        self.assertEqual(result["load_context_saved"], 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["load_context"], "low_load")
+        self.assertEqual(rows[0]["confidence"], "medium")
+        self.assertEqual(rows[0]["cpu_percent"], 12)
+        self.assertEqual(rows[0]["ram_percent"], 45)
+        self.assertEqual(rows[0]["tracker_status"], "stable")
+
+    def test_unknown_context_is_stored_but_not_suitable_for_baseline(self):
+        result = history.record_and_compare(
+            self.make_info(),
+            load_context={
+                "context": "unknown",
+                "confidence": "none",
+                "tracker_status": "unclassified",
+                "samples": 2,
+                "coverage_ratio": 0.01,
+                "max_gap_seconds": 0.25,
+            },
+        )
+        rows = history.get_device_context_history()
+        self.assertEqual(result["load_context_saved"], 1)
+        self.assertEqual(rows[0]["load_context"], "unknown")
+
+    def test_invalid_load_context_is_ignored_without_breaking_system_history(self):
+        result = history.record_and_compare(
+            self.make_info(),
+            load_context={
+                "context": "gaming",
+                "confidence": "high",
+                "samples": 100,
+                "coverage_ratio": 1.0,
+                "max_gap_seconds": 1.0,
+            },
+        )
+        self.assertEqual(result["load_context_saved"], 0)
+        self.assertEqual(len(history.get_history()), 1)
+        self.assertEqual(history.get_device_context_history(), [])
+
+    def test_context_history_reader_applies_limit(self):
+        history.record_and_compare(
+            self.make_info(),
+            load_context={
+                "context": "low_load",
+                "confidence": "low",
+                "tracker_status": "stable",
+                "samples": 20,
+                "coverage_ratio": 0.5,
+                "max_gap_seconds": 1.0,
+            },
+        )
+        rows = history.get_device_context_history(limit=1, lookback_seconds=86400)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["load_context"], "low_load")
+
+    def test_context_history_reader_rejects_unsafe_arguments(self):
+        for kwargs in (
+            {"limit": 0},
+            {"limit": 200001},
+            {"lookback_seconds": 0},
+            {"lookback_seconds": float("nan")},
+            {"lookback_seconds": 366 * 24 * 60 * 60},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    history.get_device_context_history(**kwargs)
 
     def test_old_call_without_processes_still_works(self):
         result = history.record_and_compare(

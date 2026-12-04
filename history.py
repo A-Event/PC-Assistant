@@ -157,6 +157,39 @@ def initialize_database():
                     cpu_percent REAL
                 )
             """)
+            # Stage 3 observations are separate; historical Stage 1/2 rows
+            # remain untouched and are never assigned retrospective labels.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS load_context_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    load_context TEXT NOT NULL,
+                    confidence TEXT NOT NULL,
+                    tracker_status TEXT NOT NULL,
+                    sample_count INTEGER NOT NULL,
+                    coverage_ratio REAL NOT NULL,
+                    max_gap_seconds REAL NOT NULL,
+                    cpu_percent REAL,
+                    ram_percent REAL,
+                    ram_available_gb REAL,
+                    disk_used_percent REAL,
+                    disk_free_gb REAL
+                )
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_load_context_time
+                ON load_context_snapshots (timestamp, id)
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_load_context_label_time
+                ON load_context_snapshots (load_context, timestamp)
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_load_context_epoch_expr
+                ON load_context_snapshots (
+                    CAST(strftime('%s', timestamp) AS INTEGER)
+                )
+            """)
             connection.execute("""
                 CREATE INDEX IF NOT EXISTS idx_process_instance_identity_time
                 ON process_instance_snapshots (
@@ -386,6 +419,51 @@ def _normalize_process_instances(processes):
     )
 
 
+def _normalize_load_context(load_context):
+    """Validate Stage 3 context metadata before it enters the history."""
+    if not isinstance(load_context, dict):
+        return None
+
+    context = load_context.get("context")
+    if context not in ("low_load", "moderate_load", "high_load", "unknown"):
+        return None
+    confidence = load_context.get("confidence", "none")
+    if confidence not in ("none", "low", "medium", "high"):
+        confidence = "none"
+
+    tracker_status = load_context.get("tracker_status", "unclassified")
+    if not isinstance(tracker_status, str):
+        tracker_status = "unclassified"
+    tracker_status = tracker_status.strip()[:40] or "unclassified"
+
+    try:
+        sample_count = int(load_context.get("samples", 0))
+        coverage_ratio = float(load_context.get("coverage_ratio", 0.0))
+        max_gap_seconds = float(load_context.get("max_gap_seconds", 0.0))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    if sample_count < 0:
+        return None
+    if (
+        not math.isfinite(coverage_ratio)
+        or coverage_ratio < 0
+        or coverage_ratio > 1
+        or not math.isfinite(max_gap_seconds)
+        or max_gap_seconds < 0
+    ):
+        return None
+
+    return {
+        "context": context,
+        "confidence": confidence,
+        "tracker_status": tracker_status,
+        "sample_count": sample_count,
+        "coverage_ratio": coverage_ratio,
+        "max_gap_seconds": max_gap_seconds,
+    }
+
+
 def _get_recent_system_rows(connection, limit=30):
     rows = connection.execute("""
         SELECT *
@@ -417,7 +495,7 @@ def _build_system_trend(recent):
     }
 
 
-def record_and_compare(info, processes=None):
+def record_and_compare(info, processes=None, load_context=None):
     """
     Сохраняет системный снимок и процессы.
 
@@ -427,6 +505,7 @@ def record_and_compare(info, processes=None):
     validated = _validate_info(info)
     process_items = _normalize_processes(processes)
     process_instances = _normalize_process_instances(processes)
+    context_observation = _normalize_load_context(load_context)
 
     initialize_database()
 
@@ -499,6 +578,40 @@ def record_and_compare(info, processes=None):
                     instance["cpu_percent"],
                 ))
 
+            context_saved = 0
+            if context_observation is not None:
+                connection.execute("""
+                    INSERT INTO load_context_snapshots (
+                        timestamp,
+                        load_context,
+                        confidence,
+                        tracker_status,
+                        sample_count,
+                        coverage_ratio,
+                        max_gap_seconds,
+                        cpu_percent,
+                        ram_percent,
+                        ram_available_gb,
+                        disk_used_percent,
+                        disk_free_gb
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    timestamp,
+                    context_observation["context"],
+                    context_observation["confidence"],
+                    context_observation["tracker_status"],
+                    context_observation["sample_count"],
+                    context_observation["coverage_ratio"],
+                    context_observation["max_gap_seconds"],
+                    validated["cpu_usage_percent"],
+                    validated["ram_used_percent"],
+                    validated["ram_available_gb"],
+                    validated["disk_used_percent"],
+                    validated["disk_free_gb"],
+                ))
+                context_saved = 1
+
             recent = _get_recent_system_rows(connection)
 
             process_count = len(process_items)
@@ -510,6 +623,7 @@ def record_and_compare(info, processes=None):
         "trend": _build_system_trend(recent),
         "processes_saved": process_count,
         "process_instances_saved": process_instance_count,
+        "load_context_saved": context_saved,
     }
 
     if previous is not None:
@@ -566,6 +680,58 @@ def get_history(limit=100):
         dict(row)
         for row in reversed(rows)
     ]
+
+
+def get_device_context_history(
+    limit=50000,
+    lookback_seconds=14 * 24 * 60 * 60,
+):
+    """Return bounded Stage 3 observations, oldest first."""
+    try:
+        limit = int(limit)
+        lookback_seconds = float(lookback_seconds)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("limit and lookback_seconds must be positive numbers")
+
+    if limit <= 0 or limit > 200000:
+        raise ValueError("limit must be between 1 and 200000")
+    if (
+        not math.isfinite(lookback_seconds)
+        or lookback_seconds <= 0
+        or lookback_seconds > 365 * 24 * 60 * 60
+    ):
+        raise ValueError("lookback_seconds must be finite and at most one year")
+
+    lookback_seconds = max(1, int(math.ceil(lookback_seconds)))
+    initialize_database()
+
+    with closing(_connect()) as connection:
+        connection.row_factory = sqlite3.Row
+        latest = connection.execute("""
+            SELECT CAST(strftime('%s', timestamp) AS INTEGER)
+            FROM load_context_snapshots
+            WHERE CAST(strftime('%s', timestamp) AS INTEGER) IS NOT NULL
+            ORDER BY CAST(strftime('%s', timestamp) AS INTEGER) DESC, id DESC
+            LIMIT 1
+        """).fetchone()
+
+        if latest is None or latest[0] is None:
+            return []
+
+        cutoff_epoch = int(latest[0]) - lookback_seconds
+        rows = connection.execute("""
+            SELECT *
+            FROM (
+                SELECT *
+                FROM load_context_snapshots
+                WHERE CAST(strftime('%s', timestamp) AS INTEGER) >= ?
+                ORDER BY CAST(strftime('%s', timestamp) AS INTEGER) DESC, id DESC
+                LIMIT ?
+            )
+            ORDER BY CAST(strftime('%s', timestamp) AS INTEGER) ASC, id ASC
+        """, (cutoff_epoch, limit)).fetchall()
+
+    return [dict(row) for row in rows]
 
 
 def get_process_history(process_name=None, limit=500):
