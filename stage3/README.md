@@ -33,12 +33,28 @@ warning severity.
 
 - Builds separate distributions for low, moderate, and high load contexts.
 - Tracks median, P90, median absolute deviation (MAD), minimum, maximum,
-  sample count, temporal span, and largest sampling gap.
+  sample count, monitored-time span, wall-clock span, and session count.
+- Long breaks between monitoring sessions are treated as session boundaries,
+  not as broken sampling. Large gaps inside a session still reduce effective
+  monitored-time coverage.
 - Does not treat unknown or unclassified observations as a valid context.
-- Marks each metric as learning until the sample and coverage requirements
-  are met.
+- Marks each metric as learning until sample and coverage requirements are met.
 - Compares current values against a robust per-context range and reports
   higher-than-usual, lower-than-usual, or within-usual-range observations.
+
+### context_tracker.py
+
+- Requires repeated classification before changing the active context.
+- Applies a minimum dwell time to avoid rapid switching.
+- Emits unknown during a pending transition so measurements are not assigned
+  to the previous context by mistake.
+- Stops emitting a context after a long period without valid observations.
+
+### history_integration.py
+
+Reads context-labelled observations from the migration-safe Stage 3 history
+table and builds learned baselines plus comparisons for the newest recorded
+sample. The history query is bounded by lookback and row limits.
 
 ### analysis.py
 
@@ -53,23 +69,23 @@ the baseline remains in a learning state rather than inventing a comparison.
 - Current comparisons do not prove a component fault or explain the cause.
 - CPU/RAM counters alone cannot identify the user's activity.
 - GPU metrics are optional; no missing GPU facts are inferred.
-- Existing history currently does not persist load-context labels. A later
-  integration step must add explicit context history (with migration-safe
-  storage) before the application can continuously learn context-specific
-  baselines.
+- Stage 3 context observations are stored in a separate SQLite table. Existing
+  Stage 1/2 tables and historical rows remain unchanged; old rows are not
+  assigned retrospective context labels.
+- The live monitor will attach confirmed or unknown context metadata to newly
+  saved system snapshots. Only confirmed low/moderate/high labels are used
+  for personal baselines.
 - The first version uses configurable minimum sample, time-span, and
   max-gap requirements. These require validation with real Windows history.
 
 ## Next development steps
 
-1. Add migration-safe persistence for load-context observations without
-   rewriting or discarding Stage 1/2 history.
-2. Connect a conservative context tracker to the monitor's measured data and
-   avoid rapid context switching.
-3. Validate baselines against irregular sampling, missing metrics, stale
-   history, and long periods without the computer running.
-4. Add UI presentation showing personal deviations alongside, not instead of,
-   existing diagnostic findings.
-5. Investigate reliable optional GPU and storage metadata collection.
-6. Re-run the Windows build and perform manual usability and performance
+1. Validate persisted context and baselines against realistic Windows
+   sessions, overnight shutdowns, missing samples, and stale databases.
+2. Add a background UI summary showing personal deviations alongside, not
+   instead of, existing diagnostic findings.
+3. Investigate reliable optional GPU and storage metadata collection.
+4. Tune context and baseline minimums from real collection behavior without
+   weakening existing diagnostics.
+5. Re-run the Windows build and perform manual usability and performance
    checks on the target PC.
