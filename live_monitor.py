@@ -31,6 +31,8 @@ from pc_assistant.stage2.history_integration import analyze_saved_history
 from pc_assistant.stage2.presentation import format_long_term_summary
 from pc_assistant.stage3.load_context import classify_load_context
 from pc_assistant.stage3.context_tracker import LoadContextTracker
+from pc_assistant.stage3.history_integration import analyze_saved_device_context
+from pc_assistant.stage3.presentation import format_device_context_summary
 
 
 # =====================================
@@ -54,6 +56,7 @@ DIAGNOSTIC_WARMUP_SECONDS = 24.0
 DIAGNOSTIC_WARMUP_SAMPLES = 24
 ANALYTICS_REFRESH_SECONDS = 15.0
 STAGE2_ANALYTICS_REFRESH_SECONDS = 60.0
+STAGE3_ANALYTICS_REFRESH_SECONDS = 60.0
 
 
 class LiveMonitor:
@@ -77,6 +80,10 @@ class LiveMonitor:
         self.stage2_analytics_queue = queue.Queue(maxsize=1)
         self.stage2_analytics_running = False
         self.stage2_analytics_thread = None
+        self.last_stage3_analytics_update = 0.0
+        self.stage3_analytics_queue = queue.Queue(maxsize=1)
+        self.stage3_analytics_running = False
+        self.stage3_analytics_thread = None
         self.system_drive = get_system_drive()
 
         self.root = tk.Tk()
@@ -436,6 +443,35 @@ class LiveMonitor:
         )
         self.stage2_analytics_label.pack(fill="x", pady=(5, 0))
 
+        # Индивидуальная аналитика третьего этапа
+        stage3_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+        stage3_frame.pack(fill="x", padx=20, pady=5)
+
+        tk.Label(
+            stage3_frame,
+            text="ИНДИВИДУАЛЬНАЯ НОРМА УСТРОЙСТВА",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.stage3_analytics_label = tk.Label(
+            stage3_frame,
+            text="Сбор наблюдений для индивидуальной нормы...",
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+            wraplength=800,
+        )
+        self.stage3_analytics_label.pack(fill="x", pady=(5, 0))
+
         # Диагностика
 
         diagnosis_frame = tk.Frame(
@@ -783,6 +819,92 @@ class LiveMonitor:
             label.config(
                 text=(
                     "Долгосрочная аналитика временно недоступна: "
+                    f"{payload}"
+                )
+            )
+
+
+    def refresh_stage3_analytics(self, now=None, force=False):
+        """Start Stage 3 personal-baseline analysis in a worker thread."""
+        if now is None:
+            now = time.monotonic()
+
+        if not getattr(self, "running", False):
+            return
+        if getattr(self, "stage3_analytics_running", False):
+            return
+        if (
+            not force
+            and now - getattr(self, "last_stage3_analytics_update", 0.0)
+            < STAGE3_ANALYTICS_REFRESH_SECONDS
+        ):
+            return
+
+        self.last_stage3_analytics_update = now
+        self.stage3_analytics_running = True
+
+        label = getattr(self, "stage3_analytics_label", None)
+        if label is not None:
+            label.config(
+                text="Сопоставление с индивидуальной историей выполняется..."
+            )
+
+        worker = threading.Thread(
+            target=self._collect_stage3_analytics,
+            name="PCAssistant-Stage3Analytics",
+            daemon=True,
+        )
+        self.stage3_analytics_thread = worker
+        try:
+            worker.start()
+        except RuntimeError as error:
+            self.stage3_analytics_running = False
+            self.stage3_analytics_thread = None
+            if label is not None:
+                label.config(
+                    text=f"Не удалось запустить индивидуальную аналитику: {error}"
+                )
+
+    def _collect_stage3_analytics(self):
+        """Worker target: read persisted context history and format a summary."""
+        try:
+            result = analyze_saved_device_context(self.device_facts)
+            message = (True, format_device_context_summary(result))
+        except Exception as error:
+            message = (False, str(error))
+
+        try:
+            self.stage3_analytics_queue.put_nowait(message)
+        except queue.Full:
+            pass
+
+    def poll_stage3_analytics_result(self):
+        """Apply a completed Stage 3 worker result on the Tkinter main thread."""
+        result_queue = getattr(self, "stage3_analytics_queue", None)
+        if result_queue is None:
+            return
+
+        try:
+            succeeded, payload = result_queue.get_nowait()
+        except queue.Empty:
+            return
+
+        self.stage3_analytics_running = False
+        self.stage3_analytics_thread = None
+
+        if not getattr(self, "running", False):
+            return
+
+        label = getattr(self, "stage3_analytics_label", None)
+        if label is None:
+            return
+
+        if succeeded:
+            label.config(text=payload)
+        else:
+            label.config(
+                text=(
+                    "Индивидуальная аналитика временно недоступна: "
                     f"{payload}"
                 )
             )
@@ -1548,6 +1670,8 @@ class LiveMonitor:
         self.refresh_historical_analytics()
         self.poll_stage2_analytics_result()
         self.refresh_stage2_analytics()
+        self.poll_stage3_analytics_result()
+        self.refresh_stage3_analytics()
 
         ram_text = "\n".join(
             f"{item['name'][:22]:22} "

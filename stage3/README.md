@@ -56,6 +56,13 @@ Reads context-labelled observations from the migration-safe Stage 3 history
 table and builds learned baselines plus comparisons for the newest recorded
 sample. The history query is bounded by lookback and row limits.
 
+### presentation.py
+
+Formats current load context, baseline learning progress, and personal
+deviations for the application. It distinguishes missing data from a
+not-yet-ready baseline and reminds users that these comparisons are not
+diagnoses.
+
 ### analysis.py
 
 Combines the hardware profile, recent load classification, context-labelled
@@ -80,12 +87,11 @@ the baseline remains in a learning state rather than inventing a comparison.
 
 ## Next development steps
 
-1. Validate persisted context and baselines against realistic Windows
-   sessions, overnight shutdowns, missing samples, and stale databases.
-2. Add a background UI summary showing personal deviations alongside, not
-   instead of, existing diagnostic findings.
-3. Investigate reliable optional GPU and storage metadata collection.
-4. Tune context and baseline minimums from real collection behavior without
+1. Validate context transitions and baseline behavior against real sessions,
+   including periods when the PC is shut down or the application is closed.
+2. Investigate reliable optional GPU and storage metadata collection.
+3. Tune context and baseline minimums from real collection behavior without
    weakening existing diagnostics.
-5. Re-run the Windows build and perform manual usability and performance
-   checks on the target PC.
+4. Manually verify the new individual-baseline panel and measure its effect
+   on startup, memory use, and UI responsiveness.
+5. Re-run the Windows build and complete manual usability checks on the target PC.

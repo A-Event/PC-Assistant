@@ -1,0 +1,136 @@
+"""Russian presentation for Stage 3's personal load baselines."""
+
+CONTEXT_LABELS = {
+    "low_load": "Низкая нагрузка",
+    "moderate_load": "Умеренная нагрузка",
+    "high_load": "Высокая нагрузка",
+    "unknown": "Не определён",
+}
+
+CONFIDENCE_LABELS = {
+    "none": "пока не оценена",
+    "low": "низкая",
+    "medium": "средняя",
+    "high": "высокая",
+}
+
+COMPARISON_LABELS = {
+    "higher_than_usual": "выше привычного",
+    "lower_than_usual": "ниже привычного",
+    "within_usual_range": "в привычном диапазоне",
+    "baseline_not_ready": "норма ещё накапливается",
+    "unavailable": "текущие данные недоступны",
+}
+
+METRIC_LABELS = {
+    "cpu_percent": ("CPU", "%", "п.п."),
+    "ram_percent": ("RAM", "%", "п.п."),
+    "ram_available_gb": ("Доступная RAM", " ГиБ", " ГиБ"),
+    "disk_used_percent": ("Занято на диске", "%", "п.п."),
+    "disk_free_gb": ("Свободно на диске", " ГиБ", " ГиБ"),
+}
+
+
+def _number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _confidence(value):
+    return CONFIDENCE_LABELS.get(value, CONFIDENCE_LABELS["none"])
+
+
+def format_device_context_summary(analysis):
+    """Format learned context baselines and deviations without diagnostic claims."""
+    if not isinstance(analysis, dict):
+        return "Индивидуальная аналитика пока недоступна."
+
+    source = analysis.get("source", {})
+    load = analysis.get("load_context", {})
+    baselines = analysis.get("baselines", {})
+    comparison = analysis.get("comparison", {})
+
+    context = load.get("context", "unknown")
+    context_label = CONTEXT_LABELS.get(context, CONTEXT_LABELS["unknown"])
+    lines = [
+        f"Текущий контекст нагрузки: {context_label}",
+        (
+            "Уверенность классификации: "
+            f"{_confidence(load.get('confidence', 'none'))}"
+        ),
+        (
+            f"Сохранено наблюдений: {source.get('samples', 0)}; "
+            f"с контекстом: {source.get('classified_samples', 0)}."
+        ),
+    ]
+
+    counts = source.get("context_counts", {})
+    if isinstance(counts, dict) and counts:
+        count_text = ", ".join(
+            f"{CONTEXT_LABELS.get(name, name)}: {count}"
+            for name, count in sorted(counts.items())
+        )
+        lines.append("Распределение истории: " + count_text)
+
+    lines.append("")
+    if context not in ("low_load", "moderate_load", "high_load"):
+        lines.append(
+            "Сравнение с индивидуальной нормой пока недоступно: "
+            "сначала нужно уверенно определить текущую нагрузку."
+        )
+    else:
+        context_data = baselines.get("contexts", {}).get(context, {})
+        metrics = context_data.get("metrics", {})
+        lines.append(
+            f"Индивидуальная норма — {context_label.lower()}:"
+        )
+
+        for metric, (label, unit, delta_unit) in METRIC_LABELS.items():
+            baseline = metrics.get(metric, {})
+            sample_count = baseline.get("sample_count", 0)
+            status = baseline.get("status", "insufficient_samples")
+            median_value = _number(baseline.get("median"))
+            p90_value = _number(baseline.get("p90"))
+
+            if status != "ready" or median_value is None:
+                if status == "insufficient_span":
+                    detail = "нужно больше времени наблюдения"
+                elif status == "insufficient_coverage":
+                    detail = "не хватает равномерных измерений внутри сессий"
+                else:
+                    detail = "накапливаются измерения"
+                lines.append(f"{label}: {detail} ({sample_count} наблюдений).")
+                continue
+
+            line = f"{label}: обычно {median_value:.1f}{unit}"
+            if p90_value is not None:
+                line += f", P90 {p90_value:.1f}{unit}"
+
+            current = comparison.get("metrics", {}).get(metric, {})
+            comparison_status = current.get("status", "unavailable")
+            comparison_label = COMPARISON_LABELS.get(
+                comparison_status,
+                "сравнение недоступно",
+            )
+            difference = _number(current.get("difference"))
+            if difference is not None:
+                line += (
+                    f"; сейчас {current.get('current'):.1f}{unit} — "
+                    f"{comparison_label} ({difference:+.1f}{delta_unit})"
+                )
+            else:
+                line += f"; {comparison_label}"
+            line += f", уверенность нормы: {_confidence(baseline.get('confidence'))}."
+            lines.append(line)
+
+    lines.extend([
+        "",
+        "Это сравнение с историей устройства, а не диагноз неисправности.",
+        "Критерии системной диагностики и предупреждения от этого блока не меняются.",
+    ])
+    return "\n".join(lines)
