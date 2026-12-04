@@ -731,6 +731,79 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertIsNone(record_mock.call_args.kwargs["load_context"])
         self.assertEqual(monitor.last_history_update, 100)
 
+    def test_scroll_region_updates_are_deferred_and_coalesced(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = []
+
+            def after_idle(self, callback):
+                self.callbacks.append(callback)
+                return "idle-job"
+
+        class FakeCanvas:
+            def __init__(self):
+                self.configurations = []
+
+            def bbox(self, _item):
+                return (0, 0, 900, 2400)
+
+            def configure(self, **kwargs):
+                self.configurations.append(kwargs)
+
+        monitor.root = FakeRoot()
+        monitor.canvas = FakeCanvas()
+
+        monitor.update_scroll_region()
+        monitor.update_scroll_region()
+
+        self.assertEqual(len(monitor.root.callbacks), 1)
+        self.assertEqual(monitor.canvas.configurations, [])
+
+        monitor.root.callbacks[0]()
+
+        self.assertEqual(
+            monitor.canvas.configurations,
+            [{"scrollregion": (0, 0, 900, 2400)}],
+        )
+        self.assertIsNone(monitor._scroll_region_job)
+
+    def test_resize_scroll_frame_schedules_scroll_region_refresh(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = []
+
+            def after_idle(self, callback):
+                self.callbacks.append(callback)
+                return "idle-job"
+
+        class FakeCanvas:
+            def __init__(self):
+                self.item_updates = []
+
+            def itemconfig(self, item, **kwargs):
+                self.item_updates.append((item, kwargs))
+
+        monitor.root = FakeRoot()
+        monitor.canvas = FakeCanvas()
+        monitor.canvas_window = "content-window"
+
+        monitor.resize_scroll_frame(SimpleNamespace(width=760))
+
+        self.assertEqual(
+            monitor.canvas.item_updates,
+            [("content-window", {"width": 760})],
+        )
+        self.assertEqual(len(monitor.root.callbacks), 1)
+        self.assertEqual(monitor._scroll_region_job, "idle-job")
+
     def test_engine_receives_all_signal_sources(self):
         monitor = self.make_monitor()
 

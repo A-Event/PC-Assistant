@@ -129,6 +129,10 @@ class LiveMonitor:
             anchor="nw",
         )
 
+        # Coalesce geometry changes and update the scroll region only after
+        # Tkinter has completed the current idle geometry/layout pass.
+        self._scroll_region_job = None
+
         self.main_frame.bind(
             "<Configure>",
             self.update_scroll_region,
@@ -266,22 +270,40 @@ class LiveMonitor:
     # =====================================
 
     def update_scroll_region(self, event=None):
-        self.canvas.configure(
-            scrollregion=self.canvas.bbox("all")
+        """Schedule one scroll-region refresh after pending geometry updates."""
+        if not getattr(self, "running", False):
+            return
+        if getattr(self, "_scroll_region_job", None) is not None:
+            return
+
+        self._scroll_region_job = self.root.after_idle(
+            self._apply_scroll_region
         )
+
+    def _apply_scroll_region(self):
+        """Apply the final content bounds after Tk has settled widget geometry."""
+        self._scroll_region_job = None
+        if not getattr(self, "running", False):
+            return
+
+        bounds = self.canvas.bbox("all")
+        if bounds is not None:
+            self.canvas.configure(scrollregion=bounds)
 
     def resize_scroll_frame(self, event):
         self.canvas.itemconfig(
             self.canvas_window,
             width=event.width,
         )
+        self.update_scroll_region()
 
     def on_mousewheel(self, event):
         if event.delta:
-            self.canvas.yview_scroll(
-                int(-event.delta / 120),
-                "units",
-            )
+            units = int(-event.delta / 120)
+            if units == 0:
+                units = -1 if event.delta > 0 else 1
+            self.canvas.yview_scroll(units, "units")
+            return "break"
 
     # =====================================
     # ИНТЕРФЕЙС
@@ -1839,6 +1861,14 @@ class LiveMonitor:
             return
 
         self.running = False
+
+        pending_scroll_job = getattr(self, "_scroll_region_job", None)
+        if pending_scroll_job is not None:
+            try:
+                self.root.after_cancel(pending_scroll_job)
+            except tk.TclError:
+                pass
+            self._scroll_region_job = None
 
         self.process_monitor.reset()
         self.diagnostic_engine.reset()
