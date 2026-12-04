@@ -12,6 +12,8 @@ permissions:
 jobs:
   unittest:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
