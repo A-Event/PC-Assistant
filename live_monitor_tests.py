@@ -36,6 +36,8 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor.correlation_diagnoses = []
 
         monitor.diagnoses = []
+        monitor.diagnostic_status = "collecting"
+        monitor.trend_analyzer = SimpleNamespace(samples=[])
 
         return monitor
 
@@ -134,6 +136,75 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
 
         self.assertEqual(by_cpu, [])
         self.assertEqual(by_ram, [])
+
+    def test_normal_state_waits_for_minimum_history(self):
+        monitor = self.make_monitor()
+        monitor.trend_analyzer.samples = [
+            {"time": 0.0},
+            {"time": 23.75},
+        ]
+
+        self.assertFalse(monitor.has_sufficient_diagnostic_history())
+
+        monitor.trend_analyzer.samples = [
+            {"time": float(index)}
+            for index in range(24)
+        ]
+
+        self.assertTrue(monitor.has_sufficient_diagnostic_history())
+
+    @patch("pc_assistant.live_monitor.analyze_system")
+    def test_normal_signal_is_suppressed_during_warmup(self, analyze_mock):
+        monitor = self.make_monitor()
+        analyze_mock.return_value = [
+            {"issue_id": "system_normal_state", "level": "normal"}
+        ]
+
+        signals = monitor.collect_diagnostic_signals(now=100)
+
+        self.assertEqual(signals, [])
+
+    @patch("pc_assistant.live_monitor.analyze_system")
+    def test_problem_signals_are_not_suppressed_during_warmup(self, analyze_mock):
+        monitor = self.make_monitor()
+        warning = {"issue_id": "cpu_pressure", "level": "warning"}
+        normal = {"issue_id": "system_normal_state", "level": "normal"}
+        analyze_mock.return_value = [normal, warning]
+
+        signals = monitor.collect_diagnostic_signals(now=100)
+
+        self.assertEqual(signals, [warning])
+
+    def test_diagnostic_status_distinguishes_insufficient_data(self):
+        monitor = self.make_monitor()
+
+        class FakeEngine:
+            def analyze(self, signals):
+                return [{
+                    "issue_id": "insufficient_system_metrics",
+                    "level": "info",
+                }]
+
+        monitor.diagnostic_engine = FakeEngine()
+        monitor.collect_diagnostic_signals = lambda now=None: []
+
+        monitor.run_diagnostics(now=100)
+
+        self.assertEqual(monitor.diagnostic_status, "insufficient_data")
+
+    def test_diagnostic_status_marks_healthy_only_explicitly(self):
+        monitor = self.make_monitor()
+
+        class FakeEngine:
+            def analyze(self, signals):
+                return [{"issue_id": "system_normal_state", "level": "normal"}]
+
+        monitor.diagnostic_engine = FakeEngine()
+        monitor.collect_diagnostic_signals = lambda now=None: []
+
+        monitor.run_diagnostics(now=100)
+
+        self.assertEqual(monitor.diagnostic_status, "healthy")
 
     @patch("pc_assistant.live_monitor.analyze_system")
     def test_all_analyzer_signals_are_collected(self, analyze_mock):
