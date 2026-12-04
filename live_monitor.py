@@ -29,6 +29,8 @@ from pc_assistant.system_info import get_system_drive, get_system_info
 from pc_assistant.user_profiles import get_profile_limits
 from pc_assistant.stage2.history_integration import analyze_saved_history
 from pc_assistant.stage2.presentation import format_long_term_summary
+from pc_assistant.stage3.load_context import classify_load_context
+from pc_assistant.stage3.context_tracker import LoadContextTracker
 
 
 # =====================================
@@ -150,6 +152,19 @@ class LiveMonitor:
 
         self.cpu_history = deque(maxlen=SMOOTHING_SAMPLES)
         self.ram_history = deque(maxlen=SMOOTHING_SAMPLES)
+
+        # Stage 3 tracks recent measurements separately from diagnostics.
+        self.stage3_recent_samples = deque(maxlen=600)
+        self.stage3_context_tracker = LoadContextTracker(
+            confirmations=2,
+            minimum_dwell_seconds=45.0,
+            stale_after_seconds=90.0,
+        )
+        self.current_load_context = {
+            "context": "unknown",
+            "status": "insufficient_data",
+            "confidence": "none",
+        }
 
         self.display_cpu = 0.0
         self.display_ram = 0.0
@@ -916,6 +931,13 @@ class LiveMonitor:
 
         self.cpu_history.append(self.raw_cpu)
         self.ram_history.append(self.raw_ram)
+        self.stage3_recent_samples.append({
+            "timestamp": datetime.now().astimezone().isoformat(
+                timespec="milliseconds"
+            ),
+            "cpu_percent": self.raw_cpu,
+            "ram_percent": self.raw_ram,
+        })
 
         self.smooth_values()
         self.update_cpu_duration(now)
@@ -1054,6 +1076,44 @@ class LiveMonitor:
     # СОХРАНЕНИЕ ИСТОРИИ
     # =====================================
 
+    def build_load_context_observation(self, now=None):
+        """Classify recent system load and stabilize context transitions."""
+        if now is None:
+            now = time.monotonic()
+
+        samples = list(getattr(self, "stage3_recent_samples", []))
+        try:
+            classification = classify_load_context(
+                samples,
+                window_seconds=60,
+                min_samples=20,
+                min_coverage_ratio=0.5,
+            )
+        except (TypeError, ValueError, OverflowError):
+            classification = {
+                "context": "unknown",
+                "status": "insufficient_data",
+                "confidence": "none",
+                "samples": 0,
+                "coverage_ratio": 0.0,
+                "max_gap_seconds": 0.0,
+            }
+
+        tracker = getattr(self, "stage3_context_tracker", None)
+        if tracker is None:
+            tracker = LoadContextTracker()
+            self.stage3_context_tracker = tracker
+
+        tracked = tracker.update(classification, now=now)
+        observation = dict(classification)
+        observation["context"] = tracked["context"]
+        observation["confidence"] = tracked["confidence"]
+        observation["tracker_status"] = tracked["status"]
+        observation["candidate_context"] = tracked["candidate_context"]
+        observation["candidate_count"] = tracked["candidate_count"]
+        self.current_load_context = observation
+        return observation
+
     def save_history_if_due(self, now=None):
 
         if now is None:
@@ -1092,9 +1152,11 @@ class LiveMonitor:
             processes = self.process_snapshot
 
         try:
+            load_context = self.build_load_context_observation(now=now)
             history.record_and_compare(
                 info,
                 processes,
+                load_context=load_context,
             )
 
             self.last_history_update = now
