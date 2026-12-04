@@ -436,6 +436,75 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(rows[0]["ram_percent"], 45)
         self.assertEqual(rows[0]["tracker_status"], "stable")
 
+    def test_stage3_insert_failure_does_not_roll_back_core_history(self):
+        with closing(history.sqlite3.connect(self.database)) as connection:
+            connection.execute("""
+                CREATE TRIGGER reject_stage3_insert
+                BEFORE INSERT ON load_context_snapshots
+                BEGIN
+                    SELECT RAISE(FAIL, 'Stage 3 storage unavailable');
+                END
+            """)
+            connection.commit()
+
+        result = history.record_and_compare(
+            self.make_info(cpu=22, ram=48),
+            load_context={
+                "context": "low_load",
+                "confidence": "medium",
+                "tracker_status": "stable",
+                "samples": 120,
+                "coverage_ratio": 0.9,
+                "max_gap_seconds": 0.5,
+            },
+        )
+
+        self.assertEqual(result["load_context_saved"], 0)
+        self.assertIn("Stage 3 storage unavailable", result["load_context_error"])
+        self.assertEqual(len(history.get_history()), 1)
+        self.assertEqual(history.get_history()[0]["cpu_percent"], 22)
+        self.assertEqual(history.get_device_context_history(), [])
+
+    def test_stage3_schema_failure_does_not_block_core_history(self):
+        with closing(history.sqlite3.connect(self.database)) as connection:
+            connection.execute("DROP TABLE load_context_snapshots")
+            connection.execute("""
+                CREATE VIEW load_context_snapshots AS
+                SELECT
+                    timestamp,
+                    'unknown' AS load_context,
+                    'none' AS confidence,
+                    'unclassified' AS tracker_status,
+                    0 AS sample_count,
+                    0.0 AS coverage_ratio,
+                    0.0 AS max_gap_seconds,
+                    cpu_percent,
+                    ram_percent,
+                    ram_available_gb,
+                    disk_percent AS disk_used_percent,
+                    disk_free_gb
+                FROM system_snapshots
+                WHERE 0
+            """)
+            connection.commit()
+
+        result = history.record_and_compare(
+            self.make_info(cpu=24, ram=50),
+            load_context={
+                "context": "moderate_load",
+                "confidence": "low",
+                "tracker_status": "stable",
+                "samples": 30,
+                "coverage_ratio": 0.6,
+                "max_gap_seconds": 1.0,
+            },
+        )
+
+        self.assertEqual(result["load_context_saved"], 0)
+        self.assertTrue(result["load_context_error"])
+        self.assertEqual(len(history.get_history()), 1)
+        self.assertEqual(history.get_history()[0]["cpu_percent"], 24)
+
     def test_unknown_context_is_stored_but_not_suitable_for_baseline(self):
         result = history.record_and_compare(
             self.make_info(),

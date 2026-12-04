@@ -157,39 +157,6 @@ def initialize_database():
                     cpu_percent REAL
                 )
             """)
-            # Stage 3 observations are separate; historical Stage 1/2 rows
-            # remain untouched and are never assigned retrospective labels.
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS load_context_snapshots (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    timestamp TEXT NOT NULL,
-                    load_context TEXT NOT NULL,
-                    confidence TEXT NOT NULL,
-                    tracker_status TEXT NOT NULL,
-                    sample_count INTEGER NOT NULL,
-                    coverage_ratio REAL NOT NULL,
-                    max_gap_seconds REAL NOT NULL,
-                    cpu_percent REAL,
-                    ram_percent REAL,
-                    ram_available_gb REAL,
-                    disk_used_percent REAL,
-                    disk_free_gb REAL
-                )
-            """)
-            connection.execute("""
-                CREATE INDEX IF NOT EXISTS idx_load_context_time
-                ON load_context_snapshots (timestamp, id)
-            """)
-            connection.execute("""
-                CREATE INDEX IF NOT EXISTS idx_load_context_label_time
-                ON load_context_snapshots (load_context, timestamp)
-            """)
-            connection.execute("""
-                CREATE INDEX IF NOT EXISTS idx_load_context_epoch_expr
-                ON load_context_snapshots (
-                    CAST(strftime('%s', timestamp) AS INTEGER)
-                )
-            """)
             connection.execute("""
                 CREATE INDEX IF NOT EXISTS idx_process_instance_identity_time
                 ON process_instance_snapshots (
@@ -218,6 +185,50 @@ def initialize_database():
             connection.execute("""
                 CREATE INDEX IF NOT EXISTS idx_process_instance_epoch_expr
                 ON process_instance_snapshots (
+                    CAST(strftime('%s', timestamp) AS INTEGER)
+                )
+            """)
+
+    # Stage 3 is optional enrichment. Its schema has its own transaction so
+    # a Stage 3 migration/index problem cannot roll back core history tables.
+    try:
+        _initialize_stage3_database()
+    except sqlite3.Error:
+        pass
+
+
+def _initialize_stage3_database():
+    """Create the independent Stage 3 history table and its indexes."""
+    with closing(_connect()) as connection:
+        with connection:
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS load_context_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    load_context TEXT NOT NULL,
+                    confidence TEXT NOT NULL,
+                    tracker_status TEXT NOT NULL,
+                    sample_count INTEGER NOT NULL,
+                    coverage_ratio REAL NOT NULL,
+                    max_gap_seconds REAL NOT NULL,
+                    cpu_percent REAL,
+                    ram_percent REAL,
+                    ram_available_gb REAL,
+                    disk_used_percent REAL,
+                    disk_free_gb REAL
+                )
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_load_context_time
+                ON load_context_snapshots (timestamp, id)
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_load_context_label_time
+                ON load_context_snapshots (load_context, timestamp)
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_load_context_epoch_expr
+                ON load_context_snapshots (
                     CAST(strftime('%s', timestamp) AS INTEGER)
                 )
             """)
@@ -578,44 +589,53 @@ def record_and_compare(info, processes=None, load_context=None):
                     instance["cpu_percent"],
                 ))
 
-            context_saved = 0
-            if context_observation is not None:
-                connection.execute("""
-                    INSERT INTO load_context_snapshots (
-                        timestamp,
-                        load_context,
-                        confidence,
-                        tracker_status,
-                        sample_count,
-                        coverage_ratio,
-                        max_gap_seconds,
-                        cpu_percent,
-                        ram_percent,
-                        ram_available_gb,
-                        disk_used_percent,
-                        disk_free_gb
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    timestamp,
-                    context_observation["context"],
-                    context_observation["confidence"],
-                    context_observation["tracker_status"],
-                    context_observation["sample_count"],
-                    context_observation["coverage_ratio"],
-                    context_observation["max_gap_seconds"],
-                    validated["cpu_usage_percent"],
-                    validated["ram_used_percent"],
-                    validated["ram_available_gb"],
-                    validated["disk_used_percent"],
-                    validated["disk_free_gb"],
-                ))
-                context_saved = 1
-
             recent = _get_recent_system_rows(connection)
 
             process_count = len(process_items)
             process_instance_count = len(process_instances)
+
+    # Persist optional Stage 3 context in a separate transaction. A Stage 3
+    # schema/insert failure must never roll back Stage 1/2 system and process
+    # history that has already been committed successfully.
+    context_saved = 0
+    context_error = None
+    if context_observation is not None:
+        try:
+            with closing(_connect()) as connection:
+                with connection:
+                    connection.execute("""
+                        INSERT INTO load_context_snapshots (
+                            timestamp,
+                            load_context,
+                            confidence,
+                            tracker_status,
+                            sample_count,
+                            coverage_ratio,
+                            max_gap_seconds,
+                            cpu_percent,
+                            ram_percent,
+                            ram_available_gb,
+                            disk_used_percent,
+                            disk_free_gb
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        timestamp,
+                        context_observation["context"],
+                        context_observation["confidence"],
+                        context_observation["tracker_status"],
+                        context_observation["sample_count"],
+                        context_observation["coverage_ratio"],
+                        context_observation["max_gap_seconds"],
+                        validated["cpu_usage_percent"],
+                        validated["ram_used_percent"],
+                        validated["ram_available_gb"],
+                        validated["disk_used_percent"],
+                        validated["disk_free_gb"],
+                    ))
+            context_saved = 1
+        except sqlite3.Error as error:
+            context_error = f"{type(error).__name__}: {error}"
 
     result = {
         "has_previous": previous is not None,
@@ -625,6 +645,8 @@ def record_and_compare(info, processes=None, load_context=None):
         "process_instances_saved": process_instance_count,
         "load_context_saved": context_saved,
     }
+    if context_error is not None:
+        result["load_context_error"] = context_error
 
     if previous is not None:
         previous_time = datetime.fromisoformat(

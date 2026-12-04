@@ -1300,11 +1300,21 @@ class LiveMonitor:
                 )
 
         try:
-            history.record_and_compare(
+            save_result = history.record_and_compare(
                 info,
                 processes,
                 load_context=load_context,
             )
+            if (
+                load_context is not None
+                and isinstance(save_result, dict)
+                and not save_result.get("load_context_saved", 0)
+            ):
+                detail = save_result.get("load_context_error") or "причина не определена"
+                self.add_event(
+                    "stage3_history_save_error",
+                    f"Индивидуальная история не сохранена: {detail}",
+                )
 
             self.last_history_update = now
 
