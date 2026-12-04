@@ -184,7 +184,7 @@ class LongTermAnalyticsTests(unittest.TestCase):
                 "timestamp": timestamp,
                 "process_name": "sample.exe",
                 "memory_mb": memory,
-                "cpu_percent": 2 + index,
+                "cpu_percent": 2 + index * 2,
             })
             rows.append({
                 "timestamp": timestamp,
