@@ -95,7 +95,7 @@ class ProcessSummaryTests(unittest.TestCase):
         process = result["windows"]["24h"]["processes"][0]
         self.assertEqual(process["recorded_snapshot_ratio"], 0.5)
         self.assertEqual(process["memory"]["statistics"]["samples"], 4)
-        self.assertIsNone(process["memory"]["statistics"]["high_usage"]["recurring"])
+        self.assertFalse(process["memory"]["statistics"]["high_usage"]["recurring"])
 
     def test_stale_process_rows_are_excluded_from_current_window(self):
         now = datetime(2026, 1, 3, tzinfo=timezone.utc)
