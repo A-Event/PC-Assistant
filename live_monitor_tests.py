@@ -618,6 +618,28 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor.stage3_analytics_label.text, "")
         self.assertFalse(monitor.stage3_analytics_running)
 
+
+    @patch("pc_assistant.live_monitor.history.record_and_compare")
+    def test_stage3_classifier_failure_does_not_block_core_history(self, record_mock):
+        monitor = self.make_monitor()
+        monitor.last_history_update = 0
+        monitor.disk = SimpleNamespace(
+            percent=40,
+            free=100 * 1024 ** 3,
+        )
+        monitor.process_snapshot = {"by_ram": [], "by_cpu": []}
+        monitor.last_process_update = 100
+
+        def fail_context(now=None):
+            raise RuntimeError("Stage 3 classifier failed")
+
+        monitor.build_load_context_observation = fail_context
+        monitor.save_history_if_due(now=100)
+
+        record_mock.assert_called_once()
+        self.assertIsNone(record_mock.call_args.kwargs["load_context"])
+        self.assertEqual(monitor.last_history_update, 100)
+
     def test_engine_receives_all_signal_sources(self):
         monitor = self.make_monitor()
 

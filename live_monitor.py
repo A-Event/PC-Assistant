@@ -1273,8 +1273,19 @@ class LiveMonitor:
         ):
             processes = self.process_snapshot
 
+        # Stage 3 is an optional enrichment. A context-classifier failure
+        # must never prevent the core system/process history from being saved.
         try:
             load_context = self.build_load_context_observation(now=now)
+        except Exception as error:
+            load_context = None
+            if hasattr(self, "events") and hasattr(self, "event_times"):
+                self.add_event(
+                    "stage3_context_error",
+                    f"Не удалось определить контекст нагрузки: {error}",
+                )
+
+        try:
             history.record_and_compare(
                 info,
                 processes,
