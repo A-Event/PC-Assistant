@@ -198,7 +198,7 @@ def analyze_system(
     cpu_limit = _safe_number(cpu_limit)
     ram_limit = _safe_number(ram_limit)
 
-    cpu_high_streak = _safe_number(cpu_high_streak, 0)
+    cpu_high_streak = _safe_streak(cpu_high_streak)
     ram_pressure_streak = _safe_streak(ram_pressure_streak)
 
     valid_metrics = (
@@ -275,6 +275,17 @@ def analyze_system(
 
         if cpu >= 95:
             priority = 1
+
+        # Высокая уверенность требует не только сильной,
+        # но и более продолжительной нагрузки.
+        if cpu >= 95 and cpu_high_streak >= 16:
+            confidence = "high"
+            confidence_reason = (
+                "Очень высокая загрузка CPU сохраняется "
+                "на протяжении длительной серии измерений. "
+                "Это надёжно подтверждает сам факт устойчивой "
+                "нагрузки, но не устанавливает её первопричину."
+            )
 
         diagnoses.append(
             make_diagnosis(
@@ -353,15 +364,20 @@ def analyze_system(
 
         if (
             ram_pressure_streak >= 16
-            and (available_ram <= 0.5 or ram >= 97)
+            and (
+                (available_ram <= 0.5 and ram >= ram_limit)
+                or (ram >= 97 and available_ram <= 1.0)
+            )
         ):
             priority = 1
             confidence = "high"
 
             confidence_reason = (
-                "Критически низкий доступный объём памяти "
-                "или крайне высокая загрузка RAM "
-                "подтверждают серьёзную нехватку ресурсов."
+                "Очень высокая загрузка RAM сочетается "
+                "с критически малым доступным объёмом памяти "
+                "и сохраняется на протяжении длительной серии "
+                "измерений. Это подтверждает серьёзное давление "
+                "на память, но не определяет конкретный процесс-причину."
             )
 
         diagnoses.append(
