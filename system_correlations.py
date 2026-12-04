@@ -210,6 +210,7 @@ class SystemCorrelationAnalyzer:
         actions,
         priority=2,
         confidence="medium",
+        confidence_reason=None,
     ):
         """Создаёт диагностический сигнал единого формата."""
 
@@ -217,6 +218,12 @@ class SystemCorrelationAnalyzer:
 
         if confidence not in self.CONFIDENCE_LABELS:
             confidence = "medium"
+
+        if not isinstance(confidence_reason, str) or not confidence_reason.strip():
+            confidence_reason = (
+                "Уверенность ограничена объёмом и устойчивостью "
+                "доступных измерений."
+            )
 
         return {
             "signal_id": signal_id,
@@ -228,6 +235,7 @@ class SystemCorrelationAnalyzer:
             "priority_label": self.PRIORITY_LABELS[priority],
             "confidence": confidence,
             "confidence_label": self.CONFIDENCE_LABELS[confidence],
+            "confidence_reason": confidence_reason,
             "title": title,
             "explanation": explanation,
             "evidence": evidence,
@@ -296,6 +304,20 @@ class SystemCorrelationAnalyzer:
         # 1. Совместная высокая нагрузка CPU и RAM.
 
         if cpu_high_ratio >= 0.6 and ram_high_ratio >= 0.6:
+            confidence = (
+                "medium"
+                if cpu_high_ratio >= 0.8 and ram_high_ratio >= 0.8
+                else "low"
+            )
+            confidence_reason = (
+                "Оба показателя превышали пороги как минимум "
+                "в 80% измерений за окно наблюдения."
+                if confidence == "medium"
+                else
+                "Совместное превышение порогов обнаружено, "
+                "но оно присутствовало лишь в части измерений. "
+                "Нужны более устойчивые наблюдения."
+            )
             diagnoses.append(
                 self._create_diagnosis(
                     signal_id="signal_combined_resource_load",
@@ -325,13 +347,28 @@ class SystemCorrelationAnalyzer:
                         "Сопоставить нагрузку с запущенными приложениями.",
                     ],
                     priority=1,
-                    confidence="medium",
+                    confidence=confidence,
+                    confidence_reason=confidence_reason,
                 )
             )
 
         # 2. Рост RAM при уменьшении доступной памяти.
 
         if ram_change >= 5 and available_change <= -0.5:
+            confidence = (
+                "medium"
+                if ram_change >= 8 and available_change <= -1.0
+                else "low"
+            )
+            confidence_reason = (
+                "Рост RAM и снижение доступной памяти выражены "
+                "достаточно сильно между временными участками."
+                if confidence == "medium"
+                else
+                "Изменения лишь немного превышают минимальные "
+                "пороги. Возможны кратковременные колебания; "
+                "требуется дальнейшее наблюдение."
+            )
             diagnoses.append(
                 self._create_diagnosis(
                     signal_id="signal_ram_growth_with_available_drop",
@@ -360,13 +397,29 @@ class SystemCorrelationAnalyzer:
                         "Продолжить наблюдение за системой.",
                     ],
                     priority=2,
-                    confidence="medium",
+                    confidence=confidence,
+                    confidence_reason=confidence_reason,
                 )
             )
 
         # 3. Одновременный рост CPU и RAM.
 
         if cpu_change >= 15 and ram_change >= 8:
+            confidence = (
+                "medium"
+                if cpu_change >= 20 and ram_change >= 12
+                else "low"
+            )
+            confidence_reason = (
+                "Рост обоих показателей заметно превышает "
+                "минимальные пороги и подтверждается "
+                "сравнением временных участков."
+                if confidence == "medium"
+                else
+                "Одновременный рост едва достигает минимальных "
+                "порогов. Пока недостаточно оснований считать "
+                "его устойчивой общей тенденцией."
+            )
             diagnoses.append(
                 self._create_diagnosis(
                     signal_id="signal_joint_cpu_ram_growth",
@@ -394,7 +447,8 @@ class SystemCorrelationAnalyzer:
                         "Проверить, сохраняется ли рост нагрузки.",
                     ],
                     priority=2,
-                    confidence="medium",
+                    confidence=confidence,
+                    confidence_reason=confidence_reason,
                 )
             )
 
@@ -414,6 +468,24 @@ class SystemCorrelationAnalyzer:
         ) / len(recent_samples)
 
         if low_available_ratio >= 0.6:
+            confidence = (
+                "medium"
+                if (
+                    low_available_ratio >= 0.8
+                    and last["available_ram"]
+                    <= max(0.1, self.available_ram_limit * 0.75)
+                )
+                else "low"
+            )
+            confidence_reason = (
+                "Высокая загрузка RAM и низкий доступный объём "
+                "повторялись в большинстве последних измерений."
+                if confidence == "medium"
+                else
+                "Нехватка доступной RAM зафиксирована не во всех "
+                "последних измерениях или запас памяти уже "
+                "восстановился. Продолжайте наблюдение."
+            )
             diagnoses.append(
                 self._create_diagnosis(
                     signal_id="signal_low_available_ram",
@@ -443,7 +515,8 @@ class SystemCorrelationAnalyzer:
                         "запущенных приложений.",
                     ],
                     priority=1,
-                    confidence="medium",
+                    confidence=confidence,
+                    confidence_reason=confidence_reason,
                 )
             )
 
