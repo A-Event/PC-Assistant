@@ -7,6 +7,7 @@ from pc_assistant.stage2.long_term_analytics import (
     analyze_system_history,
 )
 from pc_assistant.stage2.process_summaries import summarize_process_history
+from pc_assistant.stage2.system_patterns import summarize_system_history
 
 __all__ = [
     "DEFAULT_WINDOWS",
@@ -14,4 +15,5 @@ __all__ = [
     "analyze_process_history",
     "analyze_system_history",
     "summarize_process_history",
+    "summarize_system_history",
 ]

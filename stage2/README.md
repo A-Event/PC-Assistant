@@ -32,12 +32,21 @@ process_summaries.py adds:
 - Per-window process summaries and separate CPU and memory rankings.
 - Median, 95th-percentile, peak, observation count, coverage, and trend data.
 - Configurable high-usage thresholds and recurring-usage flags.
-- Recurrence is counted across independent time buckets, not just repeated
+- Recurrence counted across independent time buckets, not just repeated
   samples inside one short burst.
 - A common reference time across processes so stale process records do not
   shift the analysis window independently.
-- A recorded-snapshot ratio showing how often a process appeared in the
-  saved top-process rows relative to saved system snapshots.
+- A recorded-snapshot ratio for appearances in saved top-process rows.
+
+system_patterns.py adds:
+
+- Recurring system-pressure summaries for CPU, RAM, available RAM, and disk.
+- Configurable greater-than-or-equal and less-than-or-equal thresholds.
+- Recurrence requires enough samples, temporal coverage, at least three
+  threshold crossings, and crossings in at least two independent time buckets.
+- Separate metrics for high utilization and critically low free resources.
+- Median, 95th-percentile, peak, coverage, and maximum-gap context.
+- One shared reference timestamp across metrics and rolling windows.
 
 A window reports insufficient_data or insufficient_coverage instead of
 inventing a trend when the evidence is too sparse.
@@ -52,9 +61,10 @@ inventing a trend when the evidence is too sparse.
 - Process matching is currently by process name because the existing history
   schema does not persist a process ID or process start time. Different
   processes with the same name can therefore be combined.
+- Default pressure thresholds are general starting points and should be
+  configurable for the device and workload before user-facing diagnosis.
 - The recorded-snapshot ratio is not a process uptime estimate.
 - The modules are not connected to the UI or the main monitoring loop yet.
-  Integration will happen after the API and tests are stable.
 
 ## Next steps
 
@@ -62,5 +72,4 @@ inventing a trend when the evidence is too sparse.
    database migration scenarios.
 2. Consider a backward-compatible history schema extension for PID and
    process start time to distinguish process instances.
-3. Add recurring system-level pattern summaries across days.
-4. Integrate read-only summaries into the existing analytics presentation.
+3. Integrate read-only summaries into the existing analytics presentation.
