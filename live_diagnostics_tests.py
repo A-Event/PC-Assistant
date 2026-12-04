@@ -178,6 +178,25 @@ class LiveDiagnosticsDiskPressureTests(unittest.TestCase):
         self.assertEqual(result["level"], "critical")
         self.assertEqual(result["priority"], 1)
 
+    def test_normal_state_reports_when_disk_metrics_are_checked(self):
+        results = self.analyze(disk_percent=60, disk_free_gb=120, disk_limit=90)
+        normal = next(
+            item for item in results
+            if item.get("issue_id") == "system_normal_state"
+        )
+        self.assertIn("Занято на диске: 60.0%", normal["evidence"])
+        self.assertIn("свободно: 120.00 ГБ", normal["evidence"])
+        self.assertIn("также проверен", normal["explanation"])
+
+    def test_invalid_disk_metrics_are_explicitly_not_evaluated(self):
+        results = self.analyze(disk_percent=105, disk_free_gb=120, disk_limit=90)
+        normal = next(
+            item for item in results
+            if item.get("issue_id") == "system_normal_state"
+        )
+        self.assertIn("диск не оценён", normal["evidence"].lower())
+        self.assertIn("не оценён", normal["explanation"].lower())
+
     def test_invalid_disk_measurements_are_ignored(self):
         for percent, free in ((None, 5), (float("nan"), 5), (105, 5), (80, -1)):
             with self.subTest(percent=percent, free=free):
@@ -196,7 +215,12 @@ class LiveDiagnosticsDiskPressureTests(unittest.TestCase):
             cpu_limit=85,
             ram_limit=90,
         )
-        self.assertTrue(any(
-            item.get("issue_id") == "system_normal_state"
-            for item in results
-        ))
+        normal = next(
+            item for item in results
+            if item.get("issue_id") == "system_normal_state"
+        )
+        self.assertEqual(
+            normal["title"],
+            "Отклонений в проверенных показателях не обнаружено",
+        )
+        self.assertIn("системный диск не оценён", normal["evidence"].lower())

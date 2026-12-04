@@ -1,6 +1,29 @@
 # PC Assistant
 
-PC Assistant is a Windows desktop helper for live system monitoring and explainable diagnostics.
+PC Assistant is a Windows desktop helper for live system monitoring, explainable
+diagnostics, long-term history analysis, and device-specific context.
+
+## Main stages
+
+- **Stage 1 — live diagnostics:** monitors CPU, RAM, the system drive, and selected
+  processes; combines related signals, explains their evidence, and suggests
+  non-destructive checks. Diagnostic severity is independent of explanation style.
+- **Stage 2 — long-term history:** analyzes saved system and selected-process
+  observations over rolling 1-hour, 24-hour, and 7-day windows. It reports trends
+  and recurring patterns without treating missing process observations as zero.
+- **Stage 3 — individual device context:** learns separate resource-load baselines
+  for low, moderate, and high load. It describes differences from the device's
+  history but does not diagnose hardware faults or change Stage 1 warnings.
+
+## Design boundaries
+
+- T.H.I.N.K. means True, Helpful, Informative, Neutral, and Kind.
+- The diagnostic profile controls diagnostic thresholds and default wording;
+  users can change explanation style without changing those thresholds.
+- Stage 2 and Stage 3 are descriptive analytics, not independent diagnostic engines.
+- CPU/RAM load categories do not identify activities such as gaming or browsing.
+- The current release uses deterministic rules and statistics; it does not include
+  a built-in generative AI model or a trained machine-learning model.
 
 ## Requirements
 

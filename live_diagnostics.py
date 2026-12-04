@@ -413,14 +413,17 @@ def analyze_system(
     disk_percent = _safe_number(disk_used_percent)
     disk_free = _safe_number(disk_free_gb)
     normalized_disk_limit = _safe_number(disk_limit, 90)
-
-    if (
+    disk_evaluated = (
         disk_percent is not None
         and disk_free is not None
         and 0 <= disk_percent <= 100
         and disk_free >= 0
         and normalized_disk_limit is not None
         and 0 < normalized_disk_limit <= 100
+    )
+
+    if (
+        disk_evaluated
         and (
             disk_percent >= normalized_disk_limit
             or disk_free <= 5.0
@@ -474,23 +477,37 @@ def analyze_system(
                 priority=3,
                 confidence="medium",
                 confidence_reason=(
-                    "В проверяемых показателях "
-                    "не обнаружены отклонения "
-                    "от установленных правил."
+                    "В проверенных показателях не обнаружены "
+                    "отклонения от установленных правил. "
+                    + (
+                        "Показатели системного диска также доступны."
+                        if disk_evaluated
+                        else "Системный диск в этой проверке не оценён."
+                    )
                 ),
-                title="Серьёзных отклонений не обнаружено",
+                title="Отклонений в проверенных показателях не обнаружено",
                 explanation=(
-                    "Текущие показатели CPU и RAM "
-                    "не указывают на проблемы "
-                    "по проверяемым правилам."
+                    "Текущие показатели CPU и RAM не превышают "
+                    "установленные пороги. "
+                    + (
+                        "Системный диск также проверен."
+                        if disk_evaluated
+                        else "Данные системного диска не получены, поэтому он не оценён."
+                    )
                 ),
                 evidence=(
                     f"CPU: {cpu:.1f}%. "
                     f"RAM: {ram:.1f}%. "
-                    f"Доступно RAM: {available_ram:.2f} ГБ."
+                    f"Доступно RAM: {available_ram:.2f} ГБ. "
+                    + (
+                        f"Занято на диске: {disk_percent:.1f}%; "
+                        f"свободно: {disk_free:.2f} ГБ."
+                        if disk_evaluated
+                        else "Системный диск не оценён: данные или настройки порога недоступны."
+                    )
                 ),
                 possible_cause=(
-                    "Состояние системы находится "
+                    "Проверенные показатели находятся "
                     "в пределах установленных порогов."
                 ),
                 actions=[
