@@ -1,0 +1,1885 @@
+
+import tkinter as tk
+from tkinter import ttk
+import math
+import queue
+import threading
+import time
+import psutil
+
+from datetime import datetime
+from collections import deque
+
+from pc_assistant import history
+from pc_assistant.analytics import format_trend, summarize_system_history
+from pc_assistant.device_profile import build_device_profile, format_device_profile
+from pc_assistant.diagnostic_engine import DiagnosticEngine
+from pc_assistant.explanation_styles import (
+    STYLES,
+    adapt_explanation,
+    default_style_for_profile,
+    normalize_style,
+)
+from pc_assistant.live_diagnostics import analyze_system
+from pc_assistant.live_trends import SystemTrendAnalyzer
+from pc_assistant.preferences import load_settings, save_settings
+from pc_assistant.process_monitor import ProcessMonitor
+from pc_assistant.recommendations import build_recommendation_guidance
+from pc_assistant.system_correlations import SystemCorrelationAnalyzer
+from pc_assistant.system_info import get_system_drive, get_system_info
+from pc_assistant.user_profiles import get_profile_limits
+from pc_assistant.stage2.history_integration import analyze_saved_history
+from pc_assistant.stage2.presentation import format_long_term_summary
+from pc_assistant.stage3.load_context import classify_load_context
+from pc_assistant.stage3.context_tracker import LoadContextTracker
+from pc_assistant.stage3.history_integration import analyze_saved_device_context
+from pc_assistant.stage3.presentation import format_device_context_summary
+
+
+# =====================================
+# НАСТРОЙКИ
+# =====================================
+
+UI_INTERVAL = 30
+METRICS_INTERVAL = 250
+MAX_METRICS_SAMPLE_GAP_SECONDS = 2.0
+PROCESS_INTERVAL = 1000
+DISK_INTERVAL = 5000
+HISTORY_INTERVAL = 5000
+STAGE3_HISTORY_INTERVAL = 15.0
+
+SMOOTHING_SAMPLES = 10
+
+ALERT_COOLDOWN = 60
+ANIMATION_SPEED = 0.12
+
+CPU_SUSTAINED_SECONDS = 2.0
+PROCESS_DATA_MAX_AGE = 2.5
+DIAGNOSTIC_WARMUP_SECONDS = 24.0
+DIAGNOSTIC_WARMUP_SAMPLES = 24
+ANALYTICS_REFRESH_SECONDS = 15.0
+STAGE2_ANALYTICS_REFRESH_SECONDS = 60.0
+STAGE3_ANALYTICS_REFRESH_SECONDS = 60.0
+
+
+class LiveMonitor:
+
+    def __init__(self, profile):
+
+        self.profile = profile if isinstance(profile, dict) else {}
+        self.limits = get_profile_limits(self.profile)
+
+        stored_style = load_settings().get("explanation_style")
+        self.explanation_style = normalize_style(
+            stored_style or default_style_for_profile(self.profile.get("mode"))
+        )
+        self.device_facts = get_system_info()
+        self.device_profile = build_device_profile(
+            self.profile,
+            facts=self.device_facts,
+        )
+        self.last_analytics_update = 0.0
+        self.last_stage2_analytics_update = 0.0
+        self.stage2_analytics_queue = queue.Queue(maxsize=1)
+        self.stage2_analytics_running = False
+        self.stage2_analytics_thread = None
+        self.last_stage3_analytics_update = 0.0
+        self.stage3_analytics_queue = queue.Queue(maxsize=1)
+        self.stage3_analytics_running = False
+        self.stage3_analytics_thread = None
+        self.system_drive = get_system_drive()
+
+        self.root = tk.Tk()
+        self.root.title("PC Assistant — Мониторинг")
+        self.root.geometry("900x900")
+        self.root.minsize(750, 600)
+        self.root.configure(bg="#171b24")
+
+        # =====================================
+        # ОБЛАСТЬ ПРОКРУТКИ
+        # =====================================
+
+        self.canvas = tk.Canvas(
+            self.root,
+            bg="#171b24",
+            highlightthickness=0,
+        )
+
+        self.scrollbar = ttk.Scrollbar(
+            self.root,
+            orient="vertical",
+            command=self.canvas.yview,
+        )
+
+        self.canvas.configure(
+            yscrollcommand=self.scrollbar.set,
+        )
+
+        self.scrollbar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+
+        self.main_frame = tk.Frame(
+            self.canvas,
+            bg="#171b24",
+        )
+
+        self.canvas_window = self.canvas.create_window(
+            (0, 0),
+            window=self.main_frame,
+            anchor="nw",
+        )
+
+        # Coalesce geometry changes and update the scroll region only after
+        # Tkinter has completed the current idle geometry/layout pass.
+        self._scroll_region_job = None
+
+        self.main_frame.bind(
+            "<Configure>",
+            self.update_scroll_region,
+        )
+
+        self.canvas.bind(
+            "<Configure>",
+            self.resize_scroll_frame,
+        )
+
+        self.canvas.bind_all(
+            "<MouseWheel>",
+            self.on_mousewheel,
+        )
+
+        # =====================================
+        # СОСТОЯНИЕ
+        # =====================================
+
+        self.running = True
+
+        self.start_time = time.monotonic()
+
+        self.raw_cpu = 0.0
+        self.raw_ram = 0.0
+
+        self.cpu = 0.0
+        self.ram = 0.0
+
+        self.available_ram = 0.0
+
+        self.cpu_history = deque(maxlen=SMOOTHING_SAMPLES)
+        self.ram_history = deque(maxlen=SMOOTHING_SAMPLES)
+
+        # Stage 3 tracks recent measurements separately from diagnostics.
+        self.stage3_recent_samples = deque(maxlen=600)
+        self.stage3_context_tracker = LoadContextTracker(
+            confirmations=2,
+            minimum_dwell_seconds=45.0,
+            stale_after_seconds=90.0,
+        )
+        self.current_load_context = {
+            "context": "unknown",
+            "status": "insufficient_data",
+            "confidence": "none",
+        }
+
+        self.display_cpu = 0.0
+        self.display_ram = 0.0
+
+        try:
+            self.disk = psutil.disk_usage(self.system_drive)
+        except (OSError, PermissionError, psutil.Error):
+            self.disk = None
+
+        self.last_metrics_update = 0.0
+        self.last_process_update = 0.0
+        self.last_disk_update = 0.0
+        self.last_history_update = 0.0
+        self.last_stage3_history_update = None
+
+        # =====================================
+        # МОНИТОРИНГ ПРОЦЕССОВ
+        # =====================================
+
+        self.process_monitor = ProcessMonitor()
+
+        self.process_snapshot = {
+            "by_ram": [],
+            "by_cpu": [],
+            "timestamp": None,
+        }
+
+        self.by_ram = []
+        self.by_cpu = []
+
+        # =====================================
+        # ДИАГНОСТИКА
+        # =====================================
+
+        self.cpu_high_since = None
+        self.cpu_high_streak = 0
+
+        self.ram_pressure_since = None
+        self.ram_pressure_streak = 0
+
+        self.diagnoses = []
+        self.diagnostic_status = "collecting"
+        self.trend_diagnoses = []
+        self.correlation_diagnoses = []
+
+        self.trend_analyzer = SystemTrendAnalyzer(
+            history_seconds=30,
+            ram_growth_threshold=8,
+        )
+
+        self.correlation_analyzer = SystemCorrelationAnalyzer(
+            window_seconds=30,
+            min_samples=8,
+            cpu_limit=self.limits["cpu"],
+            ram_limit=self.limits["ram"],
+            available_ram_limit=1.5,
+        )
+
+        self.diagnostic_engine = DiagnosticEngine()
+
+        # =====================================
+        # СОБЫТИЯ
+        # =====================================
+
+        self.events = []
+        self.event_times = {}
+        self.previous_ram = None
+
+        # =====================================
+        # ЗАПУСК
+        # =====================================
+
+        psutil.cpu_percent(interval=None)
+
+        self.create_interface()
+
+        self.root.protocol(
+            "WM_DELETE_WINDOW",
+            self.stop,
+        )
+
+        self.update_metrics()
+        self.update_processes()
+        self.update_disk()
+        self.update_interface()
+
+    # =====================================
+    # ПРОКРУТКА
+    # =====================================
+
+    def update_scroll_region(self, event=None):
+        """Schedule one scroll-region refresh after pending geometry updates."""
+        if not getattr(self, "running", False):
+            return
+        if getattr(self, "_scroll_region_job", None) is not None:
+            return
+
+        self._scroll_region_job = self.root.after_idle(
+            self._apply_scroll_region
+        )
+
+    def _apply_scroll_region(self):
+        """Apply the final content bounds after Tk has settled widget geometry."""
+        self._scroll_region_job = None
+        if not getattr(self, "running", False):
+            return
+
+        bounds = self.canvas.bbox("all")
+        if bounds is not None:
+            self.canvas.configure(scrollregion=bounds)
+
+    def resize_scroll_frame(self, event):
+        self.canvas.itemconfig(
+            self.canvas_window,
+            width=event.width,
+        )
+        self.update_scroll_region()
+
+    def on_mousewheel(self, event):
+        if event.delta:
+            units = int(-event.delta / 120)
+            if units == 0:
+                units = -1 if event.delta > 0 else 1
+            self.canvas.yview_scroll(units, "units")
+            return "break"
+
+    # =====================================
+    # ИНТЕРФЕЙС
+    # =====================================
+
+    def create_interface(self):
+
+        style = ttk.Style()
+        style.theme_use("clam")
+
+        style.configure(
+            "CPU.Horizontal.TProgressbar",
+            troughcolor="#303746",
+            background="#36a2eb",
+            bordercolor="#303746",
+            lightcolor="#36a2eb",
+            darkcolor="#36a2eb",
+        )
+
+        style.configure(
+            "RAM.Horizontal.TProgressbar",
+            troughcolor="#303746",
+            background="#a879f5",
+            bordercolor="#303746",
+            lightcolor="#a879f5",
+            darkcolor="#a879f5",
+        )
+
+        tk.Label(
+            self.main_frame,
+            text="PC ASSISTANT",
+            font=("Segoe UI", 22, "bold"),
+            fg="white",
+            bg="#171b24",
+        ).pack(pady=(15, 2))
+
+        tk.Label(
+            self.main_frame,
+            text="Мониторинг системы в реальном времени",
+            font=("Segoe UI", 10),
+            fg="#9ba7ba",
+            bg="#171b24",
+        ).pack(pady=(0, 15))
+
+        metrics = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=20,
+            pady=15,
+        )
+
+        metrics.pack(fill="x", padx=20)
+
+        self.cpu_label = self.create_metric(
+            metrics,
+            "CPU",
+            "CPU.Horizontal.TProgressbar",
+        )
+
+        self.ram_label = self.create_metric(
+            metrics,
+            "RAM",
+            "RAM.Horizontal.TProgressbar",
+        )
+
+        self.disk_label = tk.Label(
+            self.main_frame,
+            text="",
+            font=("Segoe UI", 11),
+            fg="white",
+            bg="#171b24",
+            justify="left",
+        )
+
+        self.disk_label.pack(
+            anchor="w",
+            padx=30,
+            pady=12,
+        )
+
+        # Индивидуальный профиль устройства
+        device_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+        device_frame.pack(fill="x", padx=20, pady=5)
+
+        tk.Label(
+            device_frame,
+            text="ПРОФИЛЬ ЭТОГО УСТРОЙСТВА",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.device_label = tk.Label(
+            device_frame,
+            text=format_device_profile(self.device_profile),
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+        )
+        self.device_label.pack(fill="x", pady=(5, 0))
+
+        # Историческая аналитика
+        analytics_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+        analytics_frame.pack(fill="x", padx=20, pady=5)
+
+        tk.Label(
+            analytics_frame,
+            text="ИСТОРИЯ И ТЕНДЕНЦИИ",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.analytics_label = tk.Label(
+            analytics_frame,
+            text="Сбор истории для анализа...",
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+        )
+        self.analytics_label.pack(fill="x", pady=(5, 0))
+
+        # Долгосрочная аналитика второго этапа
+        stage2_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+        stage2_frame.pack(fill="x", padx=20, pady=5)
+
+        tk.Label(
+            stage2_frame,
+            text="ДОЛГОСРОЧНАЯ АНАЛИТИКА",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.stage2_analytics_label = tk.Label(
+            stage2_frame,
+            text="Подготовка анализа сохранённой истории...",
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+            wraplength=800,
+        )
+        self.stage2_analytics_label.pack(fill="x", pady=(5, 0))
+
+        # Индивидуальная аналитика третьего этапа
+        stage3_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+        stage3_frame.pack(fill="x", padx=20, pady=5)
+
+        tk.Label(
+            stage3_frame,
+            text="ИНДИВИДУАЛЬНАЯ НОРМА УСТРОЙСТВА",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.stage3_analytics_label = tk.Label(
+            stage3_frame,
+            text="Сбор наблюдений для индивидуальной нормы...",
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+            wraplength=800,
+        )
+        self.stage3_analytics_label.pack(fill="x", pady=(5, 0))
+
+        # Диагностика
+
+        diagnosis_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=12,
+        )
+
+        diagnosis_frame.pack(
+            fill="x",
+            padx=20,
+            pady=5,
+        )
+
+        diagnosis_header = tk.Frame(
+            diagnosis_frame,
+            bg="#222938",
+        )
+        diagnosis_header.pack(fill="x", pady=(0, 10))
+
+        tk.Label(
+            diagnosis_header,
+            text="ИНТЕЛЛЕКТУАЛЬНАЯ ДИАГНОСТИКА",
+            font=("Segoe UI", 12, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(side="left", anchor="w")
+
+        tk.Label(
+            diagnosis_header,
+            text="Стиль объяснений:",
+            font=("Segoe UI", 9),
+            fg="#aab6c8",
+            bg="#222938",
+        ).pack(side="left", padx=(15, 5))
+
+        self.style_names = {
+            item["name"]: item["id"]
+            for item in (
+                {"id": key, "name": value["name"]}
+                for key, value in STYLES.items()
+            )
+        }
+        self.style_selector = ttk.Combobox(
+            diagnosis_header,
+            values=list(self.style_names),
+            state="readonly",
+            width=23,
+        )
+        self.style_selector.set(STYLES[self.explanation_style]["name"])
+        self.style_selector.pack(side="left")
+        self.style_selector.bind(
+            "<<ComboboxSelected>>",
+            self.on_explanation_style_changed,
+        )
+
+        self.diagnosis_label = tk.Label(
+            diagnosis_frame,
+            text="Сбор данных для диагностики...",
+            font=("Segoe UI", 10),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+            wraplength=800,
+        )
+
+        self.diagnosis_label.pack(
+            fill="x",
+            pady=5,
+        )
+
+        # Процессы
+
+        processes = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+
+        processes.pack(
+            fill="both",
+            expand=True,
+            padx=20,
+            pady=5,
+        )
+
+        tk.Label(
+            processes,
+            text="ТОП ПРОЦЕССОВ ПО RAM",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.ram_processes = self.create_text_area(processes)
+
+        tk.Label(
+            processes,
+            text="ТОП ПРОЦЕССОВ ПО CPU",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w", pady=(10, 0))
+
+        self.cpu_processes = self.create_text_area(processes)
+
+        # События
+
+        events_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+
+        events_frame.pack(
+            fill="x",
+            padx=20,
+            pady=5,
+        )
+
+        tk.Label(
+            events_frame,
+            text="ИСТОРИЯ СОБЫТИЙ",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.events_label = tk.Label(
+            events_frame,
+            text="Пока событий нет.",
+            font=("Segoe UI", 10),
+            fg="#b9c5d8",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+        )
+
+        self.events_label.pack(
+            fill="x",
+            pady=5,
+        )
+
+        # Нижняя панель
+
+        footer = tk.Frame(
+            self.main_frame,
+            bg="#171b24",
+        )
+
+        footer.pack(
+            fill="x",
+            padx=20,
+            pady=12,
+        )
+
+        self.uptime_label = tk.Label(
+            footer,
+            text="Время работы: 00:00:00",
+            font=("Segoe UI", 10),
+            fg="#9ba7ba",
+            bg="#171b24",
+        )
+
+        self.uptime_label.pack(side="left")
+
+        tk.Button(
+            footer,
+            text="Остановить мониторинг",
+            command=self.stop,
+            bg="#b83c48",
+            fg="white",
+            activebackground="#d34b58",
+            activeforeground="white",
+            relief="flat",
+            padx=15,
+            pady=8,
+            font=("Segoe UI", 10, "bold"),
+            cursor="hand2",
+        ).pack(side="right")
+
+    def on_explanation_style_changed(self, event=None):
+        """Change only presentation; diagnostic profile and thresholds stay intact."""
+        selected = self.style_names.get(self.style_selector.get(), "casual")
+        self.explanation_style = normalize_style(selected)
+        save_settings({
+            "explanation_style": self.explanation_style,
+        })
+        if hasattr(self, "diagnosis_label"):
+            self.diagnosis_label.config(text=self.render_diagnostics())
+
+    def refresh_historical_analytics(self, now=None, force=False):
+        if now is None:
+            now = time.monotonic()
+
+        if (
+            not force
+            and now - self.last_analytics_update < ANALYTICS_REFRESH_SECONDS
+        ):
+            return
+
+        try:
+            rows = history.get_history(limit=30)
+            summary = summarize_system_history(rows)
+            self.device_profile = build_device_profile(
+                self.profile,
+                samples=rows,
+                facts=self.device_facts,
+            )
+            self.device_label.config(
+                text=format_device_profile(self.device_profile)
+            )
+
+            lines = [
+                f"Измерений в окне: {summary['sample_count']}",
+                format_trend("CPU", summary["cpu"]),
+                format_trend("RAM", summary["ram"]),
+                format_trend("Занятое место на диске", summary["disk"]),
+            ]
+
+            # Show trends only for processes active in the current snapshot.
+            process_names = []
+            for item in self.by_ram[:3] + self.by_cpu[:3]:
+                name = item.get("name")
+                if name and name not in process_names:
+                    process_names.append(name)
+
+            process_lines = []
+            for name in process_names[:3]:
+                process_result = history.analyze_process_history(
+                    name,
+                    limit=60,
+                )
+                memory_trend = process_result["memory"]
+                cpu_trend = process_result["cpu"]
+                if (
+                    memory_trend["status"] == "insufficient_data"
+                    and cpu_trend["status"] == "insufficient_data"
+                ):
+                    continue
+                process_lines.append(
+                    f"{name}: "
+                    f"RAM {memory_trend['status']} "
+                    f"({memory_trend['change']:+.1f} МБ); "
+                    f"CPU {cpu_trend['status']} "
+                    f"({cpu_trend['change']:+.1f} п.п.)"
+                )
+
+            if process_lines:
+                lines.append("Активные процессы:")
+                lines.extend(process_lines)
+
+            self.analytics_label.config(text="\n".join(lines))
+            self.last_analytics_update = now
+
+        except Exception as error:
+            self.analytics_label.config(
+                text=f"Историческая аналитика временно недоступна: {error}"
+            )
+            self.last_analytics_update = now
+
+    def refresh_stage2_analytics(self, now=None, force=False):
+        """Start Stage 2 analytics off the Tkinter UI thread."""
+        if now is None:
+            now = time.monotonic()
+
+        if not getattr(self, "running", False):
+            return
+        if getattr(self, "stage2_analytics_running", False):
+            return
+        if (
+            not force
+            and now - getattr(self, "last_stage2_analytics_update", 0.0)
+            < STAGE2_ANALYTICS_REFRESH_SECONDS
+        ):
+            return
+
+        self.last_stage2_analytics_update = now
+        self.stage2_analytics_running = True
+
+        label = getattr(self, "stage2_analytics_label", None)
+        if label is not None:
+            label.config(
+                text="Анализ истории за часы и дни выполняется в фоновом режиме..."
+            )
+
+        worker = threading.Thread(
+            target=self._collect_stage2_analytics,
+            name="PCAssistant-Stage2Analytics",
+            daemon=True,
+        )
+        self.stage2_analytics_thread = worker
+        try:
+            worker.start()
+        except RuntimeError as error:
+            self.stage2_analytics_running = False
+            self.stage2_analytics_thread = None
+            if label is not None:
+                label.config(
+                    text=f"Не удалось запустить долгосрочную аналитику: {error}"
+                )
+
+    def _collect_stage2_analytics(self):
+        """Worker target: perform database reads and calculations only."""
+        try:
+            result = analyze_saved_history()
+            message = (True, result)
+        except Exception as error:
+            message = (False, str(error))
+
+        try:
+            self.stage2_analytics_queue.put_nowait(message)
+        except queue.Full:
+            # The UI will consume the already queued result on its next tick.
+            pass
+
+    def poll_stage2_analytics_result(self):
+        """Apply a completed worker result on the Tkinter main thread."""
+        result_queue = getattr(self, "stage2_analytics_queue", None)
+        if result_queue is None:
+            return
+
+        try:
+            succeeded, payload = result_queue.get_nowait()
+        except queue.Empty:
+            return
+
+        self.stage2_analytics_running = False
+        self.stage2_analytics_thread = None
+
+        if not getattr(self, "running", False):
+            return
+
+        label = getattr(self, "stage2_analytics_label", None)
+        if label is None:
+            return
+
+        if succeeded:
+            label.config(text=format_long_term_summary(payload))
+        else:
+            label.config(
+                text=(
+                    "Долгосрочная аналитика временно недоступна: "
+                    f"{payload}"
+                )
+            )
+
+
+    def refresh_stage3_analytics(self, now=None, force=False):
+        """Start Stage 3 personal-baseline analysis in a worker thread."""
+        if now is None:
+            now = time.monotonic()
+
+        if not getattr(self, "running", False):
+            return
+        if getattr(self, "stage3_analytics_running", False):
+            return
+        if (
+            not force
+            and now - getattr(self, "last_stage3_analytics_update", 0.0)
+            < STAGE3_ANALYTICS_REFRESH_SECONDS
+        ):
+            return
+
+        self.last_stage3_analytics_update = now
+        self.stage3_analytics_running = True
+
+        label = getattr(self, "stage3_analytics_label", None)
+        if label is not None:
+            label.config(
+                text="Сопоставление с индивидуальной историей выполняется..."
+            )
+
+        worker = threading.Thread(
+            target=self._collect_stage3_analytics,
+            name="PCAssistant-Stage3Analytics",
+            daemon=True,
+        )
+        self.stage3_analytics_thread = worker
+        try:
+            worker.start()
+        except RuntimeError as error:
+            self.stage3_analytics_running = False
+            self.stage3_analytics_thread = None
+            if label is not None:
+                label.config(
+                    text=f"Не удалось запустить индивидуальную аналитику: {error}"
+                )
+
+    def _collect_stage3_analytics(self):
+        """Worker target: read persisted context history and format a summary."""
+        try:
+            result = analyze_saved_device_context(self.device_facts)
+            message = (True, format_device_context_summary(result))
+        except Exception as error:
+            message = (False, str(error))
+
+        try:
+            self.stage3_analytics_queue.put_nowait(message)
+        except queue.Full:
+            pass
+
+    def poll_stage3_analytics_result(self):
+        """Apply a completed Stage 3 worker result on the Tkinter main thread."""
+        result_queue = getattr(self, "stage3_analytics_queue", None)
+        if result_queue is None:
+            return
+
+        try:
+            succeeded, payload = result_queue.get_nowait()
+        except queue.Empty:
+            return
+
+        self.stage3_analytics_running = False
+        self.stage3_analytics_thread = None
+
+        if not getattr(self, "running", False):
+            return
+
+        label = getattr(self, "stage3_analytics_label", None)
+        if label is None:
+            return
+
+        if succeeded:
+            label.config(text=payload)
+        else:
+            label.config(
+                text=(
+                    "Индивидуальная аналитика временно недоступна: "
+                    f"{payload}"
+                )
+            )
+
+    def create_metric(self, parent, name, style_name):
+
+        frame = tk.Frame(
+            parent,
+            bg="#222938",
+        )
+
+        frame.pack(fill="x", pady=8)
+
+        label = tk.Label(
+            frame,
+            text=f"{name}: 0.0%",
+            font=("Segoe UI", 12, "bold"),
+            fg="white",
+            bg="#222938",
+        )
+
+        label.pack(anchor="w")
+
+        bar = ttk.Progressbar(
+            frame,
+            maximum=100,
+            style=style_name,
+        )
+
+        bar.pack(fill="x", pady=(5, 0))
+
+        return label, bar
+
+    def create_text_area(self, parent):
+
+        label = tk.Label(
+            parent,
+            text="Ожидание данных...",
+            font=("Consolas", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+        )
+
+        label.pack(fill="x", pady=3)
+
+        return label
+
+    # =====================================
+    # СГЛАЖИВАНИЕ
+    # =====================================
+
+    @staticmethod
+    def calculate_average(values):
+
+        if not values:
+            return 0.0
+
+        return sum(values) / len(values)
+
+    def smooth_values(self):
+
+        self.cpu = self.calculate_average(
+            self.cpu_history
+        )
+
+        self.ram = self.calculate_average(
+            self.ram_history
+        )
+
+    # =====================================
+    # ДЛИТЕЛЬНОСТЬ НАГРУЗКИ CPU
+    # =====================================
+
+    def update_cpu_duration(self, now=None):
+
+        if now is None:
+            now = time.monotonic()
+
+        if self.raw_cpu >= self.limits["cpu"]:
+
+            if self.cpu_high_since is None:
+                self.cpu_high_since = now
+
+            elapsed = max(
+                0.0,
+                now - self.cpu_high_since,
+            )
+
+            self.cpu_high_streak = (
+                int(elapsed / (METRICS_INTERVAL / 1000))
+                + 1
+            )
+
+        else:
+            self.cpu_high_since = None
+            self.cpu_high_streak = 0
+
+    def update_ram_pressure_duration(self, now=None):
+        """Отслеживает непрерывное давление на оперативную память."""
+
+        if now is None:
+            now = time.monotonic()
+
+        ram_pressure = (
+            self.raw_ram >= self.limits["ram"]
+            or self.available_ram <= 1.5
+        )
+
+        if ram_pressure:
+            if self.ram_pressure_since is None:
+                self.ram_pressure_since = now
+
+            elapsed = max(0.0, now - self.ram_pressure_since)
+            self.ram_pressure_streak = (
+                int(elapsed / (METRICS_INTERVAL / 1000)) + 1
+            )
+        else:
+            self.ram_pressure_since = None
+            self.ram_pressure_streak = 0
+
+    # =====================================
+    # СБОР МЕТРИК
+    # =====================================
+
+    def reset_diagnostic_sampling_state(self, status="collecting"):
+        """Clear time-series continuity after monitoring data is interrupted."""
+        self.cpu_high_since = None
+        self.cpu_high_streak = 0
+        self.ram_pressure_since = None
+        self.ram_pressure_streak = 0
+
+        for name in (
+            "trend_analyzer",
+            "correlation_analyzer",
+            "diagnostic_engine",
+        ):
+            analyzer = getattr(self, name, None)
+            reset = getattr(analyzer, "reset", None)
+            if callable(reset):
+                try:
+                    reset()
+                except Exception:
+                    pass
+
+        # Stage 3 has its own short rolling window and hysteresis state.
+        # Clear both so observations on opposite sides of a long pause are
+        # never classified as one continuous workload.
+        recent = getattr(self, "stage3_recent_samples", None)
+        if hasattr(recent, "clear"):
+            recent.clear()
+        tracker = getattr(self, "stage3_context_tracker", None)
+        reset_tracker = getattr(tracker, "reset", None)
+        if callable(reset_tracker):
+            try:
+                reset_tracker()
+            except Exception:
+                pass
+        self.current_load_context = {
+            "context": "unknown",
+            "status": "insufficient_data",
+            "confidence": "none",
+        }
+        self.previous_ram = None
+
+        self.trend_diagnoses = []
+        self.correlation_diagnoses = []
+        self.diagnoses = []
+        self.diagnostic_status = status
+
+    def handle_metric_sampling_gap(self, now=None):
+        """Reset live diagnostic windows when expected samples were missed."""
+        if now is None:
+            now = time.monotonic()
+        try:
+            last_sample = float(getattr(self, "last_metrics_update", 0.0))
+            current_time = float(now)
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+        if (
+            last_sample <= 0
+            or not math.isfinite(last_sample)
+            or not math.isfinite(current_time)
+            or current_time - last_sample <= MAX_METRICS_SAMPLE_GAP_SECONDS
+        ):
+            return False
+
+        self.reset_diagnostic_sampling_state()
+        if hasattr(self, "events") and hasattr(self, "event_times"):
+            self.add_event(
+                "metrics_sampling_gap",
+                "Обнаружен перерыв в сборе показателей; серии нагрузки и тренды сброшены.",
+            )
+        return True
+
+    def update_metrics(self):
+
+        if not self.running:
+            return
+
+        self.root.after(METRICS_INTERVAL, self.update_metrics)
+        now = time.monotonic()
+        self.handle_metric_sampling_gap(now)
+
+        try:
+            self.raw_cpu = psutil.cpu_percent(interval=None)
+            memory = psutil.virtual_memory()
+            self.raw_ram = memory.percent
+            self.available_ram = memory.available / (1024 ** 3)
+        except Exception as error:
+            self.reset_diagnostic_sampling_state(status="insufficient_data")
+            self.last_metrics_update = now
+            self.add_event(
+                "metrics_collection_error",
+                f"Не удалось получить системные показатели: {error}",
+            )
+            return
+
+        self.cpu_history.append(self.raw_cpu)
+        self.ram_history.append(self.raw_ram)
+        self.stage3_recent_samples.append({
+            "timestamp": datetime.now().astimezone().isoformat(
+                timespec="milliseconds"
+            ),
+            "cpu_percent": self.raw_cpu,
+            "ram_percent": self.raw_ram,
+        })
+
+        self.smooth_values()
+        self.update_cpu_duration(now)
+        self.update_ram_pressure_duration(now)
+
+        # Анализ трендов
+
+        try:
+            self.trend_analyzer.add_sample(
+                timestamp=now,
+                cpu=self.raw_cpu,
+                ram=self.raw_ram,
+            )
+            self.trend_diagnoses = self.trend_analyzer.analyze()
+        except Exception as error:
+            self.trend_diagnoses = []
+            self.add_event(
+                "trend_analysis_error",
+                f"Не удалось обновить анализ тенденций: {error}",
+            )
+
+        # Анализ взаимосвязей
+        try:
+            self.correlation_analyzer.add_sample(
+                timestamp=now,
+                cpu=self.raw_cpu,
+                ram=self.raw_ram,
+                available_ram=self.available_ram,
+            )
+            self.correlation_diagnoses = self.correlation_analyzer.analyze()
+        except Exception as error:
+            self.correlation_diagnoses = []
+            self.add_event(
+                "correlation_analysis_error",
+                f"Не удалось обновить анализ взаимосвязей: {error}",
+            )
+
+        # События и диагностика
+        self.analyze_events(now)
+        try:
+            self.run_diagnostics(now)
+        except Exception as error:
+            self.diagnoses = []
+            self.diagnostic_status = "collecting"
+            self.add_event(
+                "diagnostic_engine_error",
+                f"Ошибка диагностического ядра: {error}",
+            )
+
+        # Сохранение истории
+
+        self.save_history_if_due(now)
+
+        self.last_metrics_update = now
+
+    # =====================================
+    # МОНИТОРИНГ ПРОЦЕССОВ
+    # =====================================
+
+    def update_processes(self):
+
+        if not self.running:
+            return
+
+        self.root.after(PROCESS_INTERVAL, self.update_processes)
+        try:
+            self.process_snapshot = (
+                self.process_monitor.update(limit=10)
+            )
+
+            self.last_process_update = time.monotonic()
+
+            # Приводим данные к единому формату.
+            # Старые ключи memory и cpu оставлены
+            # для совместимости с остальным кодом.
+
+            self.by_ram = [
+                {
+                    **item,
+                    "memory": item["memory_mb"],
+                    "cpu": item["cpu_percent"],
+                }
+                for item in self.process_snapshot["by_ram"]
+            ]
+
+            self.by_cpu = [
+                {
+                    **item,
+                    "memory": item["memory_mb"],
+                    "cpu": item["cpu_percent"],
+                }
+                for item in self.process_snapshot["by_cpu"]
+            ]
+
+        except Exception as error:
+            self.add_event(
+                "process_monitor_error",
+                f"Ошибка мониторинга процессов: {error}",
+            )
+
+    # =====================================
+    # ОБНОВЛЕНИЕ ДИСКА
+    # =====================================
+
+    def update_disk(self):
+
+        if not self.running:
+            return
+
+        self.root.after(DISK_INTERVAL, self.update_disk)
+        try:
+            self.disk = psutil.disk_usage(self.system_drive)
+            self.last_disk_update = time.monotonic()
+
+        except (OSError, PermissionError, psutil.Error) as error:
+            self.disk = None
+            self.add_event(
+                "disk_monitor_error",
+                f"Не удалось прочитать системный диск {self.system_drive}: {error}",
+            )
+
+    # =====================================
+    # СОХРАНЕНИЕ ИСТОРИИ
+    # =====================================
+
+    def build_load_context_observation(self, now=None):
+        """Classify recent system load and stabilize context transitions."""
+        if now is None:
+            now = time.monotonic()
+
+        samples = list(getattr(self, "stage3_recent_samples", []))
+        try:
+            classification = classify_load_context(
+                samples,
+                window_seconds=60,
+                min_samples=20,
+                min_coverage_ratio=0.5,
+            )
+        except (TypeError, ValueError, OverflowError):
+            classification = {
+                "context": "unknown",
+                "status": "insufficient_data",
+                "confidence": "none",
+                "samples": 0,
+                "coverage_ratio": 0.0,
+                "max_gap_seconds": 0.0,
+            }
+
+        tracker = getattr(self, "stage3_context_tracker", None)
+        if tracker is None:
+            tracker = LoadContextTracker()
+            self.stage3_context_tracker = tracker
+
+        tracked = tracker.update(classification, now=now)
+        observation = dict(classification)
+        observation["context"] = tracked["context"]
+        observation["confidence"] = tracked["confidence"]
+        observation["tracker_status"] = tracked["status"]
+        observation["candidate_context"] = tracked["candidate_context"]
+        observation["candidate_count"] = tracked["candidate_count"]
+        self.current_load_context = observation
+        return observation
+
+    def save_history_if_due(self, now=None):
+
+        if now is None:
+            now = time.monotonic()
+
+        if (
+            now - self.last_history_update
+            < HISTORY_INTERVAL / 1000
+        ):
+            return
+
+        disk = getattr(self, "disk", None)
+        if disk is None:
+            self.add_event(
+                "history_disk_unavailable",
+                "Системный диск не прочитан; история CPU/RAM и процессов будет сохранена без дисковых показателей.",
+            )
+
+        info = {
+            "cpu_usage_percent": self.raw_cpu,
+            "ram_used_percent": self.raw_ram,
+            "ram_available_gb": self.available_ram,
+            "disk_used_percent": (
+                getattr(disk, "percent", None) if disk is not None else None
+            ),
+            "disk_free_gb": (
+                disk.free / (1024 ** 3)
+                if disk is not None and getattr(disk, "free", None) is not None
+                else None
+            ),
+        }
+
+        processes = None
+
+        process_age = now - self.last_process_update
+
+        if (
+            self.last_process_update > 0
+            and process_age <= PROCESS_DATA_MAX_AGE
+        ):
+            processes = self.process_snapshot
+
+        # Stage 3 tracking still updates on every system-history pass, but its
+        # own persisted series is sampled less often. This keeps the 14-day
+        # baseline window bounded without reducing live classification cadence.
+        try:
+            observation = self.build_load_context_observation(now=now)
+            last_stage3_update = getattr(
+                self, "last_stage3_history_update", None
+            )
+            if (
+                last_stage3_update is None
+                or now - last_stage3_update >= STAGE3_HISTORY_INTERVAL
+            ):
+                load_context = observation
+                self.last_stage3_history_update = now
+            else:
+                load_context = None
+        except Exception as error:
+            load_context = None
+            if hasattr(self, "events") and hasattr(self, "event_times"):
+                self.add_event(
+                    "stage3_context_error",
+                    f"Не удалось определить контекст нагрузки: {error}",
+                )
+
+        try:
+            save_result = history.record_and_compare(
+                info,
+                processes,
+                load_context=load_context,
+            )
+            if (
+                load_context is not None
+                and isinstance(save_result, dict)
+                and not save_result.get("load_context_saved", 0)
+            ):
+                detail = save_result.get("load_context_error") or "причина не определена"
+                self.add_event(
+                    "stage3_history_save_error",
+                    f"Индивидуальная история не сохранена: {detail}",
+                )
+
+            self.last_history_update = now
+
+        except Exception as error:
+            # Avoid retrying SQLite writes on every metrics tick after a persistent error.
+            self.last_history_update = now
+            self.add_event(
+                "history_save_error",
+                f"Не удалось сохранить историю: {error}",
+            )
+
+    # =====================================
+    # СОБЫТИЯ
+    # =====================================
+
+    def add_event(self, key, message):
+
+        now = time.monotonic()
+
+        if (
+            now - self.event_times.get(key, 0)
+            < ALERT_COOLDOWN
+        ):
+            return
+
+        self.event_times[key] = now
+
+        self.events.append(
+            f"[{datetime.now().strftime('%H:%M:%S')}] {message}"
+        )
+
+        self.events = self.events[-5:]
+
+    def analyze_events(self, now=None):
+
+        if now is None:
+            now = time.monotonic()
+
+        if (
+            self.cpu_high_since is not None
+            and now - self.cpu_high_since >= CPU_SUSTAINED_SECONDS
+        ):
+            self.add_event(
+                "high_cpu",
+                f"Длительная высокая загрузка CPU: "
+                f"{self.raw_cpu:.1f}%",
+            )
+
+        if (
+            getattr(self, "ram_pressure_streak", 0) >= 8
+            and (
+                self.raw_ram >= self.limits["ram"]
+                or self.available_ram <= 1.5
+            )
+        ):
+            self.add_event(
+                "high_ram",
+                f"Продолжительное давление на RAM: "
+                f"{self.raw_ram:.1f}%, доступно "
+                f"{self.available_ram:.2f} ГБ",
+            )
+
+        if self.previous_ram is not None:
+
+            change = self.raw_ram - self.previous_ram
+
+            if change >= 5:
+                self.add_event(
+                    "ram_spike",
+                    f"Резкий рост RAM: +{change:.1f} п.п.",
+                )
+
+        self.previous_ram = self.raw_ram
+
+    # =====================================
+    # ИНТЕЛЛЕКТУАЛЬНАЯ ДИАГНОСТИКА
+    # =====================================
+
+    def get_fresh_process_data(self, now=None):
+
+        if now is None:
+            now = time.monotonic()
+
+        age = now - self.last_process_update
+
+        if (
+            self.last_process_update <= 0
+            or age > PROCESS_DATA_MAX_AGE
+        ):
+            return [], []
+
+        return self.by_cpu, self.by_ram
+
+    def has_sufficient_diagnostic_history(self):
+        """
+        Проверяет, накоплено ли достаточно наблюдений для вывода
+        об отсутствии проблем, включая анализ тенденций.
+        """
+        samples = getattr(
+            getattr(self, "trend_analyzer", None),
+            "samples",
+            (),
+        )
+
+        try:
+            if len(samples) < DIAGNOSTIC_WARMUP_SAMPLES:
+                return False
+            duration = (
+                float(samples[-1]["time"])
+                - float(samples[0]["time"])
+            )
+        except (KeyError, TypeError, ValueError, IndexError):
+            return False
+
+        return duration >= DIAGNOSTIC_WARMUP_SECONDS
+
+    def collect_diagnostic_signals(self, now=None):
+
+        if now is None:
+            now = time.monotonic()
+
+        by_cpu, by_ram = self.get_fresh_process_data(now)
+
+        disk = getattr(self, "disk", None)
+        disk_free_gb = (
+            disk.free / (1024 ** 3)
+            if disk is not None and getattr(disk, "free", None) is not None
+            else None
+        )
+
+        base_diagnoses = analyze_system(
+            cpu=self.raw_cpu,
+            ram=self.raw_ram,
+            available_ram=self.available_ram,
+            cpu_high_streak=self.cpu_high_streak,
+            by_cpu=by_cpu,
+            by_ram=by_ram,
+            cpu_limit=self.limits["cpu"],
+            ram_limit=self.limits["ram"],
+            ram_pressure_streak=getattr(
+                self,
+                "ram_pressure_streak",
+                0,
+            ),
+            disk_used_percent=(
+                getattr(disk, "percent", None) if disk is not None else None
+            ),
+            disk_free_gb=disk_free_gb,
+            disk_limit=self.limits.get("disk", 90),
+        )
+
+        # Не объявляем систему здоровой по одному корректному
+        # измерению: для такого вывода нужна минимальная история.
+        if not self.has_sufficient_diagnostic_history():
+            base_diagnoses = [
+                item for item in base_diagnoses
+                if item.get("level") != "normal"
+            ]
+
+        return (
+            base_diagnoses
+            + self.trend_diagnoses
+            + self.correlation_diagnoses
+        )
+
+    def run_diagnostics(self, now=None):
+
+        signals = self.collect_diagnostic_signals(now)
+
+        self.diagnoses = self.diagnostic_engine.analyze(
+            signals
+        )
+
+        if any(
+            item.get("issue_id") == "insufficient_system_metrics"
+            for item in self.diagnoses
+        ):
+            self.diagnostic_status = "insufficient_data"
+        elif any(
+            item.get("level") in ("warning", "critical")
+            for item in self.diagnoses
+        ):
+            self.diagnostic_status = "problems"
+        elif any(
+            item.get("level") == "normal"
+            for item in self.diagnoses
+        ):
+            self.diagnostic_status = "healthy"
+        else:
+            self.diagnostic_status = "collecting"
+
+    # =====================================
+    # ОТОБРАЖЕНИЕ ДИАГНОСТИКИ
+    # =====================================
+
+    @staticmethod
+    def format_diagnostic_value(value):
+
+        if isinstance(value, (list, tuple)):
+            return "; ".join(
+                str(item) for item in value
+            )
+
+        if isinstance(value, dict):
+            return "; ".join(
+                f"{key}: {item}"
+                for key, item in value.items()
+            )
+
+        return str(value) if value else ""
+
+    def render_diagnostics(self):
+
+        if not self.diagnoses:
+            status = getattr(self, "diagnostic_status", "collecting")
+            if status == "insufficient_data":
+                return (
+                    "Недостаточно корректных данных для диагностики. "
+                    "Проверяется получение системных показателей..."
+                )
+            if status == "healthy":
+                return "Серьёзных отклонений не обнаружено."
+            return "Сбор данных для диагностики: требуется больше наблюдений..."
+
+        output = []
+
+        priority_names = {
+            1: "Высокий",
+            2: "Средний",
+            3: "Низкий",
+        }
+
+        confidence_names = {
+            "low": "Низкая",
+            "medium": "Средняя",
+            "high": "Высокая",
+        }
+
+        for diagnosis in self.diagnoses:
+
+            level = diagnosis.get("level", "info")
+            presentation = adapt_explanation(
+                diagnosis,
+                self.explanation_style,
+            )
+            guidance = build_recommendation_guidance(
+                diagnosis,
+                getattr(self, "device_profile", {}),
+            )
+
+            if level == "critical":
+                symbol = "‼"
+            elif level == "warning":
+                symbol = "⚠"
+            else:
+                symbol = "✓"
+
+            title = diagnosis.get("title", "Диагностический сигнал")
+            prefix = presentation.get("style_prefix", "")
+            output.append(f"{symbol} {prefix} {title}".strip())
+
+            output.append(
+                f"{presentation['priority_label']}: "
+                f"{priority_names.get(diagnosis.get('priority'), 'Средний')} "
+                f"| {presentation['certainty_label']}: "
+                f"{confidence_names.get(diagnosis.get('confidence'), 'Средняя')}"
+            )
+
+            confidence_reason = self.format_diagnostic_value(
+                diagnosis.get("confidence_reason")
+                or diagnosis.get("confidence_reasons")
+            )
+            if confidence_reason:
+                output.append(
+                    f"{presentation['confidence_reason_label']}: "
+                    f"{confidence_reason}"
+                )
+
+            sources = diagnosis.get("sources", [])
+            if sources:
+                output.append(
+                    f"{presentation['sources_label']}: "
+                    + ", ".join(map(str, sources))
+                )
+
+            explanation = self.format_diagnostic_value(
+                diagnosis.get("explanation")
+            )
+            if explanation:
+                output.append("")
+                output.append(f"{presentation['title_label']}: {explanation}")
+
+            output.append("")
+            output.append(
+                f"{presentation['context_label']}: {guidance['context']}"
+            )
+
+            evidence = self.format_diagnostic_value(
+                diagnosis.get("evidence")
+            )
+            if evidence:
+                output.append("")
+                output.append(f"{presentation['evidence_label']}: {evidence}")
+
+            possible_cause = self.format_diagnostic_value(
+                diagnosis.get("possible_cause")
+            )
+            if possible_cause:
+                output.append("")
+                output.append(
+                    f"{presentation['possible_cause_label']}: {possible_cause}"
+                )
+
+            actions = diagnosis.get("actions", [])
+            if actions:
+                output.append("")
+                output.append(f"{presentation['action_label']}:")
+                for action in actions:
+                    output.append(f"  • {action}")
+
+            output.append("")
+            output.append(
+                f"{presentation['expected_label']}: "
+                f"{guidance['expected_result']}"
+            )
+            output.append(
+                f"{presentation['verify_label']}: "
+                f"{guidance['verification']}"
+            )
+            output.append("")
+            output.append("-" * 45)
+            output.append("")
+
+        return "\n".join(output[:-2])
+
+    # =====================================
+    # АНИМАЦИЯ
+    # =====================================
+
+    def animate_value(self, current, target):
+
+        difference = target - current
+
+        if abs(difference) < 0.05:
+            return target
+
+        return current + difference * ANIMATION_SPEED
+
+    # =====================================
+    # ОБНОВЛЕНИЕ ИНТЕРФЕЙСА
+    # =====================================
+
+    def update_interface(self):
+
+        if not self.running:
+            return
+
+        self.root.after(UI_INTERVAL, self.update_interface)
+        self.display_cpu = self.animate_value(
+            self.display_cpu,
+            self.cpu,
+        )
+
+        self.display_ram = self.animate_value(
+            self.display_ram,
+            self.ram,
+        )
+
+        self.cpu_label[0].config(
+            text=f"CPU: {self.display_cpu:.1f}%"
+        )
+
+        self.cpu_label[1]["value"] = self.display_cpu
+
+        self.ram_label[0].config(
+            text=f"RAM: {self.display_ram:.1f}%"
+        )
+
+        self.ram_label[1]["value"] = self.display_ram
+
+        if self.disk is None:
+            disk_text = (
+                f"Системный диск {self.system_drive}: "
+                "данные временно недоступны"
+            )
+        else:
+            disk_text = (
+                f"Свободно на диске {self.system_drive}: "
+                f"{self.disk.free / (1024 ** 3):.2f} ГиБ\n"
+                f"Занято на диске: {self.disk.percent:.1f}%"
+            )
+
+        self.disk_label.config(
+            text=f"Свободная RAM: {self.available_ram:.2f} ГиБ\n{disk_text}"
+        )
+
+        self.refresh_historical_analytics()
+        self.poll_stage2_analytics_result()
+        self.refresh_stage2_analytics()
+        self.poll_stage3_analytics_result()
+        self.refresh_stage3_analytics()
+
+        ram_text = "\n".join(
+            f"{item['name'][:22]:22} "
+            f"{item['memory_mb']:8.1f} МБ"
+            for item in self.by_ram
+        )
+
+        cpu_text = "\n".join(
+            f"{item['name'][:22]:22} "
+            f"{item['cpu_percent']:6.1f}%"
+            for item in self.by_cpu
+        )
+
+        self.ram_processes.config(
+            text=ram_text or "Нет данных"
+        )
+
+        self.cpu_processes.config(
+            text=cpu_text or "Нет данных"
+        )
+
+        self.diagnosis_label.config(
+            text=self.render_diagnostics()
+        )
+
+        self.events_label.config(
+            text="\n".join(self.events)
+            if self.events
+            else "Пока событий нет."
+        )
+
+        elapsed = int(
+            time.monotonic() - self.start_time
+        )
+
+        uptime = (
+            f"{elapsed // 3600:02}:"
+            f"{(elapsed % 3600) // 60:02}:"
+            f"{elapsed % 60:02}"
+        )
+
+        self.uptime_label.config(
+            text=f"Время работы: {uptime}"
+        )
+
+    # =====================================
+    # ЗАВЕРШЕНИЕ
+    # =====================================
+
+    def stop(self):
+
+        if not self.running:
+            return
+
+        self.running = False
+
+        pending_scroll_job = getattr(self, "_scroll_region_job", None)
+        if pending_scroll_job is not None:
+            try:
+                self.root.after_cancel(pending_scroll_job)
+            except tk.TclError:
+                pass
+            self._scroll_region_job = None
+
+        self.process_monitor.reset()
+        self.diagnostic_engine.reset()
+
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+def run_live_monitor(profile):
+
+    monitor = LiveMonitor(profile)
+    monitor.run()

@@ -74,6 +74,9 @@ class SystemCorrelationAnalyzerTests(unittest.TestCase):
         issue_ids = {item["issue_id"] for item in results}
 
         self.assertIn("combined_resource_pressure", issue_ids)
+        combined = next(item for item in results if item["issue_id"] == "combined_resource_pressure")
+        self.assertEqual(combined["confidence"], "medium")
+        self.assertTrue(combined["confidence_reason"])
 
     def test_ram_growth(self):
         analyzer = self.make_analyzer()
@@ -89,6 +92,8 @@ class SystemCorrelationAnalyzerTests(unittest.TestCase):
         issue_ids = {item["issue_id"] for item in results}
 
         self.assertIn("ram_growth", issue_ids)
+        growth = next(item for item in results if item["issue_id"] == "ram_growth")
+        self.assertEqual(growth["confidence"], "medium")
 
     def test_joint_cpu_ram_growth(self):
         analyzer = self.make_analyzer()
@@ -104,6 +109,8 @@ class SystemCorrelationAnalyzerTests(unittest.TestCase):
         issue_ids = {item["issue_id"] for item in results}
 
         self.assertIn("joint_resource_growth", issue_ids)
+        growth = next(item for item in results if item["issue_id"] == "joint_resource_growth")
+        self.assertEqual(growth["confidence"], "medium")
 
     def test_low_available_ram_requires_repeated_measurements(self):
         analyzer = self.make_analyzer()
@@ -119,6 +126,8 @@ class SystemCorrelationAnalyzerTests(unittest.TestCase):
         issue_ids = {item["issue_id"] for item in results}
 
         self.assertIn("ram_pressure", issue_ids)
+        pressure = next(item for item in results if item["issue_id"] == "ram_pressure")
+        self.assertEqual(pressure["confidence"], "medium")
 
     def test_single_low_ram_measurement_is_not_enough(self):
         analyzer = self.make_analyzer()
@@ -226,6 +235,86 @@ class SystemCorrelationAnalyzerTests(unittest.TestCase):
 
         self.assertEqual(len(analyzer.history), 0)
         self.assertEqual(analyzer.analyze(), [])
+
+
+    def test_combined_load_at_minimum_ratio_has_low_confidence(self):
+        analyzer = self.make_analyzer()
+        self.add_series(
+            analyzer,
+            [90] * 6 + [20] * 4,
+            [92] * 6 + [40] * 4,
+            [8] * 10,
+        )
+
+        result = next(
+            item for item in analyzer.analyze()
+            if item["issue_id"] == "combined_resource_pressure"
+        )
+        self.assertEqual(result["confidence"], "low")
+        self.assertTrue(result["confidence_reason"])
+
+    def test_ram_growth_at_minimum_threshold_has_low_confidence(self):
+        analyzer = self.make_analyzer()
+        self.add_series(
+            analyzer,
+            [20] * 10,
+            [40] * 5 + [45] * 5,
+            [8] * 5 + [7.5] * 5,
+        )
+
+        result = next(
+            item for item in analyzer.analyze()
+            if item["issue_id"] == "ram_growth"
+        )
+        self.assertEqual(result["confidence"], "low")
+
+    def test_joint_growth_at_minimum_thresholds_has_low_confidence(self):
+        analyzer = self.make_analyzer()
+        self.add_series(
+            analyzer,
+            [20] * 5 + [35] * 5,
+            [30] * 5 + [38] * 5,
+            [8] * 10,
+        )
+
+        result = next(
+            item for item in analyzer.analyze()
+            if item["issue_id"] == "joint_resource_growth"
+        )
+        self.assertEqual(result["confidence"], "low")
+
+    def test_low_available_ram_with_marginal_recent_ratio_has_low_confidence(self):
+        analyzer = self.make_analyzer()
+        self.add_series(
+            analyzer,
+            [20] * 10,
+            [90] * 10,
+            [5] * 7 + [1.0, 1.0, 5.0],
+        )
+
+        result = next(
+            item for item in analyzer.analyze()
+            if item["issue_id"] == "ram_pressure"
+        )
+        self.assertEqual(result["confidence"], "low")
+
+    def test_correlations_never_claim_high_confidence(self):
+        analyzer = self.make_analyzer()
+        self.add_series(
+            analyzer,
+            [95] * 10,
+            [95] * 10,
+            [0.5] * 10,
+        )
+
+        results = analyzer.analyze()
+        self.assertTrue(results)
+        self.assertTrue(
+            all(item["confidence"] in ("low", "medium") for item in results)
+        )
+        self.assertTrue(
+            all(item.get("confidence_reason") for item in results)
+        )
 
 
 if __name__ == "__main__":

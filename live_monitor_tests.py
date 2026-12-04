@@ -1,4 +1,5 @@
 
+import queue
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,6 +9,7 @@ from pc_assistant.live_monitor import (
     METRICS_INTERVAL,
     CPU_SUSTAINED_SECONDS,
     PROCESS_DATA_MAX_AGE,
+    MAX_METRICS_SAMPLE_GAP_SECONDS,
 )
 
 
@@ -36,8 +38,70 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor.correlation_diagnoses = []
 
         monitor.diagnoses = []
+        monitor.diagnostic_status = "collecting"
+        monitor.trend_analyzer = SimpleNamespace(samples=[])
 
         return monitor
+
+    def test_sampling_gap_resets_continuity_and_stale_diagnoses(self):
+        monitor = self.make_monitor()
+        monitor.last_metrics_update = 100.0
+        monitor.cpu_high_since = 90.0
+        monitor.cpu_high_streak = 41
+        monitor.ram_pressure_since = 90.0
+        monitor.ram_pressure_streak = 41
+        monitor.diagnoses = [{"issue_id": "old_warning"}]
+        monitor.diagnostic_status = "healthy"
+        monitor.events = []
+        monitor.event_times = {}
+        monitor.stage3_recent_samples = [ {"cpu_percent": 20} ]
+        monitor.previous_ram = 42
+
+        class Resettable:
+            def __init__(self):
+                self.reset_calls = 0
+
+            def reset(self):
+                self.reset_calls += 1
+
+        trend = Resettable()
+        correlation = Resettable()
+        engine = Resettable()
+        monitor.trend_analyzer = trend
+        monitor.correlation_analyzer = correlation
+        monitor.diagnostic_engine = engine
+
+        detected = monitor.handle_metric_sampling_gap(
+            100.0 + MAX_METRICS_SAMPLE_GAP_SECONDS + 0.1
+        )
+
+        self.assertTrue(detected)
+        self.assertIsNone(monitor.cpu_high_since)
+        self.assertEqual(monitor.cpu_high_streak, 0)
+        self.assertIsNone(monitor.ram_pressure_since)
+        self.assertEqual(monitor.ram_pressure_streak, 0)
+        self.assertEqual(trend.reset_calls, 1)
+        self.assertEqual(correlation.reset_calls, 1)
+        self.assertEqual(engine.reset_calls, 1)
+        self.assertEqual(monitor.stage3_recent_samples, [])
+        self.assertIsNone(monitor.previous_ram)
+        self.assertEqual(monitor.current_load_context["context"], "unknown")
+        self.assertEqual(monitor.diagnoses, [])
+        self.assertEqual(monitor.diagnostic_status, "collecting")
+        self.assertTrue(any("перерыв в сборе" in item for item in monitor.events))
+
+    def test_small_sampling_jitter_does_not_reset_diagnostics(self):
+        monitor = self.make_monitor()
+        monitor.last_metrics_update = 100.0
+        monitor.cpu_high_since = 99.0
+        monitor.cpu_high_streak = 5
+        monitor.events = []
+        monitor.event_times = {}
+
+        self.assertFalse(monitor.handle_metric_sampling_gap(101.0))
+        self.assertEqual(monitor.cpu_high_since, 99.0)
+        self.assertEqual(monitor.cpu_high_streak, 5)
+        self.assertEqual(monitor.events, [])
 
     def test_cpu_duration_starts_at_first_high_sample(self):
         monitor = self.make_monitor()
@@ -75,6 +139,46 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertIsNone(monitor.cpu_high_since)
         self.assertEqual(monitor.cpu_high_streak, 0)
 
+    def test_ram_pressure_starts_at_first_pressure_sample(self):
+        monitor = self.make_monitor()
+        monitor.raw_ram = 95
+        monitor.available_ram = 0.8
+        monitor.ram_pressure_since = None
+        monitor.ram_pressure_streak = 0
+
+        monitor.update_ram_pressure_duration(100)
+
+        self.assertEqual(monitor.ram_pressure_since, 100)
+        self.assertEqual(monitor.ram_pressure_streak, 1)
+
+    def test_ram_pressure_uses_elapsed_time(self):
+        monitor = self.make_monitor()
+        monitor.raw_ram = 95
+        monitor.available_ram = 0.8
+        monitor.ram_pressure_since = None
+        monitor.ram_pressure_streak = 0
+
+        monitor.update_ram_pressure_duration(100)
+        monitor.update_ram_pressure_duration(101.75)
+
+        self.assertEqual(monitor.ram_pressure_streak, 8)
+
+    def test_ram_pressure_resets_when_pressure_falls(self):
+        monitor = self.make_monitor()
+        monitor.raw_ram = 95
+        monitor.available_ram = 0.8
+        monitor.ram_pressure_since = None
+        monitor.ram_pressure_streak = 0
+
+        monitor.update_ram_pressure_duration(100)
+
+        monitor.raw_ram = 40
+        monitor.available_ram = 8
+        monitor.update_ram_pressure_duration(101)
+
+        self.assertIsNone(monitor.ram_pressure_since)
+        self.assertEqual(monitor.ram_pressure_streak, 0)
+
     def test_fresh_process_data_is_returned(self):
         monitor = self.make_monitor()
 
@@ -94,6 +198,148 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
 
         self.assertEqual(by_cpu, [])
         self.assertEqual(by_ram, [])
+
+    def test_warmup_handles_missing_or_malformed_history(self):
+        monitor = self.make_monitor()
+        monitor.trend_analyzer.samples = None
+        self.assertFalse(monitor.has_sufficient_diagnostic_history())
+
+        monitor.trend_analyzer.samples = [{"time": "invalid"}] * 24
+        self.assertFalse(monitor.has_sufficient_diagnostic_history())
+
+    def test_disk_warning_is_not_delayed_by_warmup(self):
+        monitor = self.make_monitor()
+        monitor.raw_cpu = 20
+        monitor.raw_ram = 50
+        monitor.available_ram = 8
+        monitor.disk = SimpleNamespace(
+            percent=96,
+            free=12 * 1024 ** 3,
+        )
+        monitor.trend_diagnoses = []
+        monitor.correlation_diagnoses = []
+
+        signals = monitor.collect_diagnostic_signals(now=100)
+
+        self.assertTrue(any(
+            item.get("issue_id") == "disk_space_pressure"
+            for item in signals
+        ))
+
+    def test_render_diagnostics_uses_selected_explanation_style(self):
+        monitor = self.make_monitor()
+        monitor.explanation_style = "gamer"
+        monitor.device_profile = {"ram_total_gb": 16}
+        monitor.diagnoses = [{
+            "issue_id": "cpu_pressure",
+            "category": "cpu",
+            "level": "warning",
+            "priority": 2,
+            "confidence": "medium",
+            "confidence_reason": "Нагрузка сохраняется.",
+            "title": "Высокая нагрузка CPU",
+            "explanation": "CPU долго выше порога.",
+            "evidence": "CPU: 95.0%. Порог профиля: 85.0%.",
+            "possible_cause": "Возможная нагрузка приложения.",
+            "actions": ["Проверить процессы."],
+            "sources": ["live_diagnostics"],
+        }]
+
+        gamer_output = monitor.render_diagnostics()
+        self.assertIn("Как это может сказаться на игре", gamer_output)
+        self.assertIn("Как это может повлиять на игру", gamer_output)
+        self.assertIn("Почему мы так считаем", gamer_output)
+        self.assertIn("Показатели ПК", gamer_output)
+
+        monitor.explanation_style = "professional"
+        professional_output = monitor.render_diagnostics()
+        self.assertIn("Технический контекст", professional_output)
+        self.assertIn("Контроль результата", professional_output)
+        self.assertIn("Технические показатели", professional_output)
+        self.assertNotIn("Как это может сказаться на игре", professional_output)
+
+    def test_render_diagnostics_handles_missing_device_profile(self):
+        monitor = self.make_monitor()
+        monitor.explanation_style = "casual"
+        monitor.diagnoses = [{
+            "issue_id": "unknown_problem",
+            "category": "unknown",
+            "level": "info",
+            "priority": 3,
+            "confidence": "low",
+            "title": "Дополнительный сигнал",
+            "actions": [],
+        }]
+        self.assertIn("Дополнительный сигнал", monitor.render_diagnostics())
+
+    def test_normal_state_waits_for_minimum_history(self):
+        monitor = self.make_monitor()
+        monitor.trend_analyzer.samples = [
+            {"time": index * 23.75 / 23}
+            for index in range(24)
+        ]
+
+        self.assertFalse(monitor.has_sufficient_diagnostic_history())
+
+        monitor.trend_analyzer.samples = [
+            {"time": float(index)}
+            for index in range(25)
+        ]
+
+        self.assertTrue(monitor.has_sufficient_diagnostic_history())
+
+    @patch("pc_assistant.live_monitor.analyze_system")
+    def test_normal_signal_is_suppressed_during_warmup(self, analyze_mock):
+        monitor = self.make_monitor()
+        analyze_mock.return_value = [
+            {"issue_id": "system_normal_state", "level": "normal"}
+        ]
+
+        signals = monitor.collect_diagnostic_signals(now=100)
+
+        self.assertEqual(signals, [])
+
+    @patch("pc_assistant.live_monitor.analyze_system")
+    def test_problem_signals_are_not_suppressed_during_warmup(self, analyze_mock):
+        monitor = self.make_monitor()
+        warning = {"issue_id": "cpu_pressure", "level": "warning"}
+        normal = {"issue_id": "system_normal_state", "level": "normal"}
+        analyze_mock.return_value = [normal, warning]
+
+        signals = monitor.collect_diagnostic_signals(now=100)
+
+        self.assertEqual(signals, [warning])
+
+    def test_diagnostic_status_distinguishes_insufficient_data(self):
+        monitor = self.make_monitor()
+
+        class FakeEngine:
+            def analyze(self, signals):
+                return [{
+                    "issue_id": "insufficient_system_metrics",
+                    "level": "info",
+                }]
+
+        monitor.diagnostic_engine = FakeEngine()
+        monitor.collect_diagnostic_signals = lambda now=None: []
+
+        monitor.run_diagnostics(now=100)
+
+        self.assertEqual(monitor.diagnostic_status, "insufficient_data")
+
+    def test_diagnostic_status_marks_healthy_only_explicitly(self):
+        monitor = self.make_monitor()
+
+        class FakeEngine:
+            def analyze(self, signals):
+                return [{"issue_id": "system_normal_state", "level": "normal"}]
+
+        monitor.diagnostic_engine = FakeEngine()
+        monitor.collect_diagnostic_signals = lambda now=None: []
+
+        monitor.run_diagnostics(now=100)
+
+        self.assertEqual(monitor.diagnostic_status, "healthy")
 
     @patch("pc_assistant.live_monitor.analyze_system")
     def test_all_analyzer_signals_are_collected(self, analyze_mock):
@@ -129,6 +375,436 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
                 "signal_correlation",
             ],
         )
+
+    def test_stage2_analytics_runs_in_worker_and_updates_ui_on_poll(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor.last_stage2_analytics_update = 0.0
+        monitor.stage2_analytics_queue = queue.Queue(maxsize=1)
+        monitor.stage2_analytics_running = False
+        monitor.stage2_analytics_thread = None
+
+        class FakeLabel:
+            def __init__(self):
+                self.text = ""
+
+            def config(self, **kwargs):
+                self.text = kwargs.get("text", self.text)
+
+        class ImmediateThread:
+            def __init__(self, target, name=None, daemon=None):
+                self.target = target
+                self.name = name
+                self.daemon = daemon
+
+            def start(self):
+                self.target()
+
+        label = FakeLabel()
+        monitor.stage2_analytics_label = label
+
+        with patch(
+            "pc_assistant.live_monitor.threading.Thread",
+            ImmediateThread,
+        ), patch(
+            "pc_assistant.live_monitor.analyze_saved_history",
+            return_value={"sample": "result"},
+        ) as analyze_mock, patch(
+            "pc_assistant.live_monitor.format_long_term_summary",
+            return_value="Stage 2 analytics ready",
+        ) as format_mock:
+            monitor.refresh_stage2_analytics(now=100)
+            self.assertTrue(monitor.stage2_analytics_running)
+            self.assertIn("выполняется", label.text)
+
+            monitor.poll_stage2_analytics_result()
+
+        analyze_mock.assert_called_once_with()
+        format_mock.assert_called_once_with({"sample": "result"})
+        self.assertEqual(label.text, "Stage 2 analytics ready")
+        self.assertFalse(monitor.stage2_analytics_running)
+        self.assertIsNone(monitor.stage2_analytics_thread)
+
+    def test_stage2_worker_failure_is_reported_without_crashing_ui(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor.last_stage2_analytics_update = 0.0
+        monitor.stage2_analytics_queue = queue.Queue(maxsize=1)
+        monitor.stage2_analytics_running = False
+
+        class FakeLabel:
+            text = ""
+
+            def config(self, **kwargs):
+                self.text = kwargs.get("text", self.text)
+
+        class ImmediateThread:
+            def __init__(self, target, **kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        label = FakeLabel()
+        monitor.stage2_analytics_label = label
+
+        with patch(
+            "pc_assistant.live_monitor.threading.Thread",
+            ImmediateThread,
+        ), patch(
+            "pc_assistant.live_monitor.analyze_saved_history",
+            side_effect=RuntimeError("database unavailable"),
+        ):
+            monitor.refresh_stage2_analytics(now=100)
+            monitor.poll_stage2_analytics_result()
+
+        self.assertIn("database unavailable", label.text)
+        self.assertFalse(monitor.stage2_analytics_running)
+
+    def test_stage2_refresh_is_throttled_while_worker_is_active(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor.last_stage2_analytics_update = 0.0
+        monitor.stage2_analytics_running = True
+        monitor.stage2_analytics_queue = queue.Queue(maxsize=1)
+
+        with patch(
+            "pc_assistant.live_monitor.threading.Thread"
+        ) as thread_mock:
+            monitor.refresh_stage2_analytics(now=100)
+        thread_mock.assert_not_called()
+
+    def test_stage2_results_are_ignored_after_monitor_stops(self):
+        monitor = self.make_monitor()
+        monitor.running = False
+        monitor.stage2_analytics_queue = queue.Queue(maxsize=1)
+        monitor.stage2_analytics_queue.put((True, {"result": True}))
+        monitor.stage2_analytics_running = True
+
+        class FakeLabel:
+            text = ""
+
+            def config(self, **kwargs):
+                self.text = kwargs.get("text", self.text)
+
+        monitor.stage2_analytics_label = FakeLabel()
+        monitor.poll_stage2_analytics_result()
+
+        self.assertEqual(monitor.stage2_analytics_label.text, "")
+        self.assertFalse(monitor.stage2_analytics_running)
+
+
+    def test_build_load_context_observation_uses_confirmed_tracker_state(self):
+        monitor = self.make_monitor()
+        monitor.stage3_recent_samples = []
+        from pc_assistant.stage3.context_tracker import LoadContextTracker
+        monitor.stage3_context_tracker = LoadContextTracker(
+            confirmations=1,
+            minimum_dwell_seconds=0,
+        )
+        with patch(
+            "pc_assistant.live_monitor.classify_load_context",
+            return_value={
+                "context": "low_load",
+                "status": "classified",
+                "confidence": "medium",
+                "samples": 120,
+                "coverage_ratio": 0.95,
+                "max_gap_seconds": 0.5,
+                "cpu_median": 5,
+                "cpu_p90": 7,
+                "ram_median": 40,
+            },
+        ):
+            observation = monitor.build_load_context_observation(now=100)
+
+        self.assertEqual(observation["context"], "low_load")
+        self.assertEqual(observation["confidence"], "medium")
+        self.assertEqual(observation["tracker_status"], "stable")
+
+    def test_build_load_context_observation_handles_classifier_errors(self):
+        monitor = self.make_monitor()
+        monitor.stage3_recent_samples = []
+        with patch(
+            "pc_assistant.live_monitor.classify_load_context",
+            side_effect=ValueError("invalid sample window"),
+        ):
+            observation = monitor.build_load_context_observation(now=100)
+
+        self.assertEqual(observation["context"], "unknown")
+        self.assertEqual(observation["tracker_status"], "unclassified")
+
+    @patch("pc_assistant.live_monitor.history.record_and_compare")
+    def test_save_history_continues_when_disk_is_unavailable(self, record_mock):
+        monitor = self.make_monitor()
+        monitor.last_history_update = 0
+        monitor.disk = None
+        monitor.events = []
+        monitor.event_times = {}
+        monitor.process_snapshot = {"by_ram": [], "by_cpu": []}
+        monitor.last_process_update = 100
+        monitor.build_load_context_observation = lambda now=None: {
+            "context": "unknown",
+            "status": "insufficient_data",
+            "confidence": "none",
+            "tracker_status": "unclassified",
+            "samples": 0,
+            "coverage_ratio": 0.0,
+            "max_gap_seconds": 0.0,
+        }
+
+        monitor.save_history_if_due(now=100)
+
+        record_mock.assert_called_once()
+        info = record_mock.call_args.args[0]
+        self.assertEqual(info["cpu_usage_percent"], monitor.raw_cpu)
+        self.assertEqual(info["ram_used_percent"], monitor.raw_ram)
+        self.assertIsNone(info["disk_used_percent"])
+        self.assertIsNone(info["disk_free_gb"])
+        self.assertEqual(monitor.last_history_update, 100)
+        self.assertTrue(any("без дисковых показателей" in item for item in monitor.events))
+
+    @patch("pc_assistant.live_monitor.history.record_and_compare")
+    def test_save_history_persists_stage3_context(self, record_mock):
+        monitor = self.make_monitor()
+        monitor.last_history_update = 0
+        monitor.disk = SimpleNamespace(
+            percent=40,
+            free=100 * 1024 ** 3,
+        )
+        monitor.process_snapshot = {"by_ram": [], "by_cpu": []}
+        monitor.last_process_update = 100
+        monitor.build_load_context_observation = lambda now=None: {
+            "context": "moderate_load",
+            "status": "classified",
+            "confidence": "medium",
+            "tracker_status": "stable",
+            "samples": 100,
+            "coverage_ratio": 0.9,
+            "max_gap_seconds": 0.5,
+        }
+
+        monitor.save_history_if_due(now=100)
+
+        record_mock.assert_called_once()
+        self.assertEqual(
+            record_mock.call_args.kwargs["load_context"]["context"],
+            "moderate_load",
+        )
+        self.assertEqual(
+            record_mock.call_args.kwargs["load_context"]["tracker_status"],
+            "stable",
+        )
+
+    def test_stage3_analytics_runs_in_worker_and_updates_ui_on_poll(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor.device_facts = {"processor": "Test CPU"}
+        monitor.last_stage3_analytics_update = 0.0
+        monitor.stage3_analytics_queue = queue.Queue(maxsize=1)
+        monitor.stage3_analytics_running = False
+        monitor.stage3_analytics_thread = None
+
+        class FakeLabel:
+            text = ""
+
+            def config(self, **kwargs):
+                self.text = kwargs.get("text", self.text)
+
+        class ImmediateThread:
+            def __init__(self, target, name=None, daemon=None):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        label = FakeLabel()
+        monitor.stage3_analytics_label = label
+
+        with patch(
+            "pc_assistant.live_monitor.threading.Thread",
+            ImmediateThread,
+        ), patch(
+            "pc_assistant.live_monitor.analyze_saved_device_context",
+            return_value={"sample": "result"},
+        ) as analyze_mock, patch(
+            "pc_assistant.live_monitor.format_device_context_summary",
+            return_value="Stage 3 personal profile ready",
+        ) as format_mock:
+            monitor.refresh_stage3_analytics(now=100)
+            self.assertTrue(monitor.stage3_analytics_running)
+            self.assertIn("выполняется", label.text)
+            monitor.poll_stage3_analytics_result()
+
+        analyze_mock.assert_called_once_with(monitor.device_facts)
+        format_mock.assert_called_once_with({"sample": "result"})
+        self.assertEqual(label.text, "Stage 3 personal profile ready")
+        self.assertFalse(monitor.stage3_analytics_running)
+        self.assertIsNone(monitor.stage3_analytics_thread)
+
+    def test_stage3_worker_failure_is_reported_without_crashing_ui(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor.device_facts = {}
+        monitor.last_stage3_analytics_update = 0.0
+        monitor.stage3_analytics_queue = queue.Queue(maxsize=1)
+        monitor.stage3_analytics_running = False
+
+        class FakeLabel:
+            text = ""
+
+            def config(self, **kwargs):
+                self.text = kwargs.get("text", self.text)
+
+        class ImmediateThread:
+            def __init__(self, target, **kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        monitor.stage3_analytics_label = FakeLabel()
+        with patch(
+            "pc_assistant.live_monitor.threading.Thread",
+            ImmediateThread,
+        ), patch(
+            "pc_assistant.live_monitor.analyze_saved_device_context",
+            side_effect=RuntimeError("context history unavailable"),
+        ):
+            monitor.refresh_stage3_analytics(now=100)
+            monitor.poll_stage3_analytics_result()
+
+        self.assertIn(
+            "context history unavailable",
+            monitor.stage3_analytics_label.text,
+        )
+        self.assertFalse(monitor.stage3_analytics_running)
+
+    def test_stage3_refresh_is_throttled_while_worker_is_active(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor.last_stage3_analytics_update = 0.0
+        monitor.stage3_analytics_running = True
+        monitor.stage3_analytics_queue = queue.Queue(maxsize=1)
+
+        with patch("pc_assistant.live_monitor.threading.Thread") as thread_mock:
+            monitor.refresh_stage3_analytics(now=100)
+
+        thread_mock.assert_not_called()
+
+    def test_stage3_results_are_ignored_after_monitor_stops(self):
+        monitor = self.make_monitor()
+        monitor.running = False
+        monitor.stage3_analytics_queue = queue.Queue(maxsize=1)
+        monitor.stage3_analytics_queue.put((True, "late result"))
+        monitor.stage3_analytics_running = True
+
+        class FakeLabel:
+            text = ""
+
+            def config(self, **kwargs):
+                self.text = kwargs.get("text", self.text)
+
+        monitor.stage3_analytics_label = FakeLabel()
+        monitor.poll_stage3_analytics_result()
+
+        self.assertEqual(monitor.stage3_analytics_label.text, "")
+        self.assertFalse(monitor.stage3_analytics_running)
+
+
+    @patch("pc_assistant.live_monitor.history.record_and_compare")
+    def test_stage3_classifier_failure_does_not_block_core_history(self, record_mock):
+        monitor = self.make_monitor()
+        monitor.last_history_update = 0
+        monitor.disk = SimpleNamespace(
+            percent=40,
+            free=100 * 1024 ** 3,
+        )
+        monitor.process_snapshot = {"by_ram": [], "by_cpu": []}
+        monitor.last_process_update = 100
+
+        def fail_context(now=None):
+            raise RuntimeError("Stage 3 classifier failed")
+
+        monitor.build_load_context_observation = fail_context
+        monitor.save_history_if_due(now=100)
+
+        record_mock.assert_called_once()
+        self.assertIsNone(record_mock.call_args.kwargs["load_context"])
+        self.assertEqual(monitor.last_history_update, 100)
+
+    def test_scroll_region_updates_are_deferred_and_coalesced(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = []
+
+            def after_idle(self, callback):
+                self.callbacks.append(callback)
+                return "idle-job"
+
+        class FakeCanvas:
+            def __init__(self):
+                self.configurations = []
+
+            def bbox(self, _item):
+                return (0, 0, 900, 2400)
+
+            def configure(self, **kwargs):
+                self.configurations.append(kwargs)
+
+        monitor.root = FakeRoot()
+        monitor.canvas = FakeCanvas()
+
+        monitor.update_scroll_region()
+        monitor.update_scroll_region()
+
+        self.assertEqual(len(monitor.root.callbacks), 1)
+        self.assertEqual(monitor.canvas.configurations, [])
+
+        monitor.root.callbacks[0]()
+
+        self.assertEqual(
+            monitor.canvas.configurations,
+            [{"scrollregion": (0, 0, 900, 2400)}],
+        )
+        self.assertIsNone(monitor._scroll_region_job)
+
+    def test_resize_scroll_frame_schedules_scroll_region_refresh(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = []
+
+            def after_idle(self, callback):
+                self.callbacks.append(callback)
+                return "idle-job"
+
+        class FakeCanvas:
+            def __init__(self):
+                self.item_updates = []
+
+            def itemconfig(self, item, **kwargs):
+                self.item_updates.append((item, kwargs))
+
+        monitor.root = FakeRoot()
+        monitor.canvas = FakeCanvas()
+        monitor.canvas_window = "content-window"
+
+        monitor.resize_scroll_frame(SimpleNamespace(width=760))
+
+        self.assertEqual(
+            monitor.canvas.item_updates,
+            [("content-window", {"width": 760})],
+        )
+        self.assertEqual(len(monitor.root.callbacks), 1)
+        self.assertEqual(monitor._scroll_region_job, "idle-job")
 
     def test_engine_receives_all_signal_sources(self):
         monitor = self.make_monitor()
