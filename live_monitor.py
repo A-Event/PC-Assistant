@@ -32,6 +32,8 @@ ANIMATION_SPEED = 0.12
 
 CPU_SUSTAINED_SECONDS = 2.0
 PROCESS_DATA_MAX_AGE = 2.5
+DIAGNOSTIC_WARMUP_SECONDS = 24.0
+DIAGNOSTIC_WARMUP_SAMPLES = 24
 
 PROFILE_LIMITS = {
     "gaming": {"cpu": 70, "ram": 85},
@@ -161,6 +163,7 @@ class LiveMonitor:
         self.ram_pressure_streak = 0
 
         self.diagnoses = []
+        self.diagnostic_status = "collecting"
         self.trend_diagnoses = []
         self.correlation_diagnoses = []
 
@@ -840,6 +843,30 @@ class LiveMonitor:
 
         return self.by_cpu, self.by_ram
 
+    def has_sufficient_diagnostic_history(self):
+        """
+        Проверяет, накоплено ли достаточно наблюдений для вывода
+        об отсутствии проблем, включая анализ тенденций.
+        """
+        samples = getattr(
+            getattr(self, "trend_analyzer", None),
+            "samples",
+            (),
+        )
+
+        if len(samples) < DIAGNOSTIC_WARMUP_SAMPLES:
+            return False
+
+        try:
+            duration = (
+                float(samples[-1]["time"])
+                - float(samples[0]["time"])
+            )
+        except (KeyError, TypeError, ValueError, IndexError):
+            return False
+
+        return duration >= DIAGNOSTIC_WARMUP_SECONDS
+
     def collect_diagnostic_signals(self, now=None):
 
         if now is None:
@@ -863,6 +890,14 @@ class LiveMonitor:
             ),
         )
 
+        # Не объявляем систему здоровой по одному корректному
+        # измерению: для такого вывода нужна минимальная история.
+        if not self.has_sufficient_diagnostic_history():
+            base_diagnoses = [
+                item for item in base_diagnoses
+                if item.get("level") != "normal"
+            ]
+
         return (
             base_diagnoses
             + self.trend_diagnoses
@@ -876,6 +911,24 @@ class LiveMonitor:
         self.diagnoses = self.diagnostic_engine.analyze(
             signals
         )
+
+        if any(
+            item.get("issue_id") == "insufficient_system_metrics"
+            for item in self.diagnoses
+        ):
+            self.diagnostic_status = "insufficient_data"
+        elif any(
+            item.get("level") in ("warning", "critical")
+            for item in self.diagnoses
+        ):
+            self.diagnostic_status = "problems"
+        elif any(
+            item.get("level") == "normal"
+            for item in self.diagnoses
+        ):
+            self.diagnostic_status = "healthy"
+        else:
+            self.diagnostic_status = "collecting"
 
     # =====================================
     # ОТОБРАЖЕНИЕ ДИАГНОСТИКИ
@@ -900,7 +953,15 @@ class LiveMonitor:
     def render_diagnostics(self):
 
         if not self.diagnoses:
-            return "Сбор данных для диагностики..."
+            status = getattr(self, "diagnostic_status", "collecting")
+            if status == "insufficient_data":
+                return (
+                    "Недостаточно корректных данных для диагностики. "
+                    "Проверяется получение системных показателей..."
+                )
+            if status == "healthy":
+                return "Серьёзных отклонений не обнаружено."
+            return "Сбор данных для диагностики: требуется больше наблюдений..."
 
         output = []
 
