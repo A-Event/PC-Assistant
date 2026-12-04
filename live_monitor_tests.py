@@ -140,15 +140,15 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
     def test_normal_state_waits_for_minimum_history(self):
         monitor = self.make_monitor()
         monitor.trend_analyzer.samples = [
-            {"time": 0.0},
-            {"time": 23.75},
+            {"time": index * 23.75 / 23}
+            for index in range(24)
         ]
 
         self.assertFalse(monitor.has_sufficient_diagnostic_history())
 
         monitor.trend_analyzer.samples = [
             {"time": float(index)}
-            for index in range(24)
+            for index in range(25)
         ]
 
         self.assertTrue(monitor.has_sufficient_diagnostic_history())
