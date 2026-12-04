@@ -148,6 +148,117 @@ class ProcessSummaryTests(unittest.TestCase):
         self.assertEqual(process["cpu"]["trend"]["confidence"], "low")
         self.assertGreater(process["cpu"]["trend"]["max_gap_seconds"], 900)
 
+    def test_same_process_name_with_different_pids_stays_separate(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        system_rows = []
+        process_rows = []
+        for index in range(6):
+            timestamp = (start + timedelta(hours=index * 3)).isoformat()
+            system_rows.append({"timestamp": timestamp})
+            process_rows.extend([
+                {
+                    "timestamp": timestamp,
+                    "process_name": "worker.exe",
+                    "process_pid": 111,
+                    "process_create_time": 1000.0,
+                    "memory_mb": 250 + index,
+                    "cpu_percent": 10 + index,
+                },
+                {
+                    "timestamp": timestamp,
+                    "process_name": "worker.exe",
+                    "process_pid": 222,
+                    "process_create_time": 2000.0,
+                    "memory_mb": 750 + index,
+                    "cpu_percent": 40 + index,
+                },
+            ])
+
+        result = summarize_process_history(
+            system_rows,
+            process_rows,
+            windows={"24h": 24 * 60 * 60},
+        )
+        processes = result["windows"]["24h"]["processes"]
+        self.assertEqual(len(processes), 2)
+        self.assertEqual({item["process_pid"] for item in processes}, {111, 222})
+        self.assertEqual(
+            result["windows"]["24h"]["rankings"]["cpu"][0]["process_pid"],
+            222,
+        )
+        self.assertTrue(all(
+            item["process_identity"] == "pid_start_time"
+            for item in processes
+        ))
+
+    def test_pid_reuse_with_new_start_time_creates_new_identity(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        system_rows = []
+        process_rows = []
+        for index in range(6):
+            timestamp = (start + timedelta(hours=index * 3)).isoformat()
+            system_rows.append({"timestamp": timestamp})
+            process_rows.append({
+                "timestamp": timestamp,
+                "process_name": "reused.exe",
+                "process_pid": 123,
+                "process_create_time": 1000.0 if index < 3 else 9000.0,
+                "memory_mb": 300 if index < 3 else 900,
+                "cpu_percent": 8 if index < 3 else 55,
+            })
+
+        result = summarize_process_history(
+            system_rows,
+            process_rows,
+            windows={"24h": 24 * 60 * 60},
+        )
+        processes = result["windows"]["24h"]["processes"]
+        self.assertEqual(len(processes), 2)
+        self.assertEqual(
+            {item["process_create_time"] for item in processes},
+            {1000.0, 9000.0},
+        )
+        self.assertEqual(
+            {item["process_pid"] for item in processes},
+            {123},
+        )
+
+    def test_legacy_name_only_rows_do_not_merge_with_pid_rows(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        system_rows = []
+        process_rows = []
+        for index in range(6):
+            timestamp = (start + timedelta(hours=index * 3)).isoformat()
+            system_rows.append({"timestamp": timestamp})
+            process_rows.extend([
+                {
+                    "timestamp": timestamp,
+                    "process_name": "mixed.exe",
+                    "memory_mb": 200,
+                    "cpu_percent": 5,
+                },
+                {
+                    "timestamp": timestamp,
+                    "process_name": "mixed.exe",
+                    "process_pid": 999,
+                    "process_create_time": 1234.0,
+                    "memory_mb": 800,
+                    "cpu_percent": 35,
+                },
+            ])
+
+        result = summarize_process_history(
+            system_rows,
+            process_rows,
+            windows={"24h": 24 * 60 * 60},
+        )
+        processes = result["windows"]["24h"]["processes"]
+        self.assertEqual(len(processes), 2)
+        self.assertEqual(
+            {item["process_identity"] for item in processes},
+            {"name_only", "pid_start_time"},
+        )
+
     def test_invalid_rows_and_empty_history_are_safe(self):
         result = summarize_process_history(
             [{"timestamp": "not-a-timestamp"}],

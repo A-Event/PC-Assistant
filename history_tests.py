@@ -86,6 +86,7 @@ class HistoryTests(unittest.TestCase):
 
         self.assertIn("system_snapshots", tables)
         self.assertIn("process_snapshots", tables)
+        self.assertIn("process_instance_snapshots", tables)
 
     def test_record_and_read_system_history(self):
         result = history.record_and_compare(
@@ -139,6 +140,74 @@ class HistoryTests(unittest.TestCase):
             process_history[0]["process_name"],
             "chrome.exe",
         )
+
+    def test_process_instance_history_saves_pid_and_start_time(self):
+        instances = [
+            {
+                "pid": 101,
+                "create_time": 1000.25,
+                "memory_mb": 450.0,
+                "cpu_percent": 12.5,
+            },
+            {
+                "pid": 202,
+                "create_time": 2000.5,
+                "memory_mb": 800.0,
+                "cpu_percent": 35.0,
+            },
+        ]
+        processes = {
+            "by_ram": [{
+                "name": "same.exe",
+                "memory_mb": 1250,
+                "cpu_percent": 47.5,
+                "instances": instances,
+            }],
+            "by_cpu": [{
+                "name": "same.exe",
+                "memory_mb": 1250,
+                "cpu_percent": 47.5,
+                "instances": instances,
+            }],
+        }
+
+        result = history.record_and_compare(self.make_info(), processes)
+        rows = history.get_process_instance_history(process_name="same.exe")
+
+        self.assertEqual(result["process_instances_saved"], 2)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(
+            {(row["process_pid"], row["process_create_time"]) for row in rows},
+            {(101, 1000.25), (202, 2000.5)},
+        )
+        self.assertEqual(
+            len(history.get_process_instance_history(process_pid=202)),
+            1,
+        )
+        self.assertEqual(
+            len(history.get_process_instance_history(
+                process_pid=202,
+                process_create_time=2000.5,
+            )),
+            1,
+        )
+
+    def test_legacy_process_rows_remain_readable_after_new_schema_init(self):
+        with closing(history.sqlite3.connect(self.database)) as connection:
+            connection.execute("""
+                INSERT INTO process_snapshots (
+                    timestamp, process_name, memory_mb, cpu_percent
+                )
+                VALUES (?, ?, ?, ?)
+            """, ("2026-01-01T00:00:00+00:00", "legacy.exe", 300, 5))
+            connection.commit()
+
+        history.initialize_database()
+
+        rows = history.get_process_history(process_name="legacy.exe")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["memory_mb"], 300)
+        self.assertEqual(history.get_process_instance_history(), [])
 
     def test_old_call_without_processes_still_works(self):
         result = history.record_and_compare(

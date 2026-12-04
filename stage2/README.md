@@ -73,3 +73,26 @@ inventing a trend when the evidence is too sparse.
 2. Consider a backward-compatible history schema extension for PID and
    process start time to distinguish process instances.
 3. Integrate read-only summaries into the existing analytics presentation.
+
+
+## Process identity and saved-history adapter
+
+The live process monitor now includes per-instance PID and process creation time
+inside each grouped process snapshot. The existing aggregated process history
+continues to be written unchanged for backward compatibility. A separate
+process_instance_snapshots table stores per-instance observations.
+
+The schema is created with CREATE TABLE IF NOT EXISTS, so an existing database
+receives the new table without rewriting old rows. Older installations remain
+readable through get_process_history.
+
+process_summaries.py now separates rows by the pair (PID, process creation
+time). Reused PIDs with a different process creation time are distinct
+instances. Rows without both identity fields are grouped under a legacy
+name-only identity and are not merged with identified instances.
+
+history_integration.py provides analyze_saved_history(), a read-only adapter
+that loads the saved database history, prefers per-instance process records,
+falls back to legacy name-only process rows when no instance records exist,
+and returns system-pattern plus process summaries. The adapter is ready for a
+later UI integration; it does not change the main monitoring interface.

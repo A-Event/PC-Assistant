@@ -144,6 +144,26 @@ def initialize_database():
                 )
             """)
 
+            # New per-instance table is separate from the legacy aggregated
+            # process_snapshots table, so existing history remains untouched.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS process_instance_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    process_name TEXT NOT NULL,
+                    process_pid INTEGER NOT NULL,
+                    process_create_time REAL NOT NULL,
+                    memory_mb REAL,
+                    cpu_percent REAL
+                )
+            """)
+            connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_process_instance_identity_time
+                ON process_instance_snapshots (
+                    process_name, process_pid, process_create_time, timestamp
+                )
+            """)
+
 
 def _calculate_trend(values, threshold=TREND_THRESHOLD):
     """
@@ -267,6 +287,80 @@ def _normalize_processes(processes):
     return list(grouped.values())
 
 
+def _normalize_process_instances(processes):
+    """Extract unique process instances from grouped live-monitor snapshots."""
+    if not isinstance(processes, dict):
+        return []
+
+    instances_by_identity = {}
+    for source in ("by_ram", "by_cpu"):
+        items = processes.get(source, [])
+        if not isinstance(items, (list, tuple)):
+            continue
+
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            instances = item.get("instances", [])
+            if not isinstance(instances, (list, tuple)):
+                continue
+
+            for instance in instances:
+                if not isinstance(instance, dict):
+                    continue
+                try:
+                    raw_pid = instance.get("pid")
+                    if isinstance(raw_pid, bool):
+                        continue
+                    pid = int(raw_pid)
+                    if pid <= 0 or float(raw_pid) != pid:
+                        continue
+                    create_time = float(instance.get("create_time"))
+                    memory = float(instance.get("memory_mb", 0) or 0)
+                    cpu = float(instance.get("cpu_percent", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+
+                if (
+                    not math.isfinite(create_time)
+                    or create_time < 0
+                    or not math.isfinite(memory)
+                    or not math.isfinite(cpu)
+                ):
+                    continue
+
+                identity = (name.strip(), pid, create_time)
+                normalized = {
+                    "name": name.strip(),
+                    "pid": pid,
+                    "create_time": create_time,
+                    "memory_mb": max(0.0, memory),
+                    "cpu_percent": max(0.0, cpu),
+                }
+                existing = instances_by_identity.get(identity)
+                if existing is None:
+                    instances_by_identity[identity] = normalized
+                else:
+                    existing["memory_mb"] = max(
+                        existing["memory_mb"], normalized["memory_mb"]
+                    )
+                    existing["cpu_percent"] = max(
+                        existing["cpu_percent"], normalized["cpu_percent"]
+                    )
+
+    return sorted(
+        instances_by_identity.values(),
+        key=lambda item: (
+            item["name"].casefold(),
+            item["pid"],
+            item["create_time"],
+        ),
+    )
+
+
 def _get_recent_system_rows(connection, limit=30):
     rows = connection.execute("""
         SELECT *
@@ -307,6 +401,7 @@ def record_and_compare(info, processes=None):
     """
     validated = _validate_info(info)
     process_items = _normalize_processes(processes)
+    process_instances = _normalize_process_instances(processes)
 
     initialize_database()
 
@@ -359,15 +454,37 @@ def record_and_compare(info, processes=None):
                     process["cpu_percent"],
                 ))
 
+            for instance in process_instances:
+                connection.execute("""
+                    INSERT INTO process_instance_snapshots (
+                        timestamp,
+                        process_name,
+                        process_pid,
+                        process_create_time,
+                        memory_mb,
+                        cpu_percent
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    timestamp,
+                    instance["name"],
+                    instance["pid"],
+                    instance["create_time"],
+                    instance["memory_mb"],
+                    instance["cpu_percent"],
+                ))
+
             recent = _get_recent_system_rows(connection)
 
             process_count = len(process_items)
+            process_instance_count = len(process_instances)
 
     result = {
         "has_previous": previous is not None,
         "recent": recent,
         "trend": _build_system_trend(recent),
         "processes_saved": process_count,
+        "process_instances_saved": process_instance_count,
     }
 
     if previous is not None:
@@ -454,6 +571,44 @@ def get_process_history(process_name=None, limit=500):
         dict(row)
         for row in reversed(rows)
     ]
+
+
+def get_process_instance_history(
+    process_name=None,
+    process_pid=None,
+    process_create_time=None,
+    limit=5000,
+):
+    """Return per-process-instance history using PID plus process start time."""
+    limit = max(1, int(limit))
+    initialize_database()
+
+    clauses = []
+    parameters = []
+    if process_name is not None:
+        clauses.append("process_name = ?")
+        parameters.append(process_name)
+    if process_pid is not None:
+        clauses.append("process_pid = ?")
+        parameters.append(int(process_pid))
+    if process_create_time is not None:
+        clauses.append("process_create_time = ?")
+        parameters.append(float(process_create_time))
+
+    query = """
+        SELECT *
+        FROM process_instance_snapshots
+    """
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
+    query += " ORDER BY id DESC LIMIT ?"
+    parameters.append(limit)
+
+    with closing(_connect()) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(query, tuple(parameters)).fetchall()
+
+    return [dict(row) for row in reversed(rows)]
 
 
 def analyze_process_history(process_name, limit=500):

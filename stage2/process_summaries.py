@@ -270,6 +270,33 @@ def _recorded_snapshot_ratio(process_timestamps, system_timestamps):
     return round(recorded / len(system_timestamps), 3)
 
 
+def _process_identity(row):
+    """Return a stable identity only when both PID and create time are known."""
+    raw_pid = row.get("process_pid", row.get("pid"))
+    raw_create_time = row.get("process_create_time", row.get("create_time"))
+    pid_value = _finite_number(raw_pid)
+    create_time = _finite_number(raw_create_time)
+
+    if (
+        pid_value is not None
+        and pid_value > 0
+        and pid_value.is_integer()
+        and create_time is not None
+        and create_time >= 0
+    ):
+        return {
+            "type": "pid_start_time",
+            "pid": int(pid_value),
+            "create_time": create_time,
+        }
+
+    return {
+        "type": "name_only",
+        "pid": None,
+        "create_time": None,
+    }
+
+
 def summarize_process_history(
     system_rows,
     process_rows,
@@ -282,10 +309,9 @@ def summarize_process_history(
 ):
     """Return per-window process summaries and CPU/memory rankings.
 
-    The recorded-snapshot ratio is the share of system snapshots in which the
-    process was present in stored top-process observations. It is not uptime.
-    Process identity is based on process_name because the current database
-    schema does not store a PID or process start time.
+    Rows with both process_pid and process_create_time are tracked as separate
+    process instances. Legacy rows lacking either field remain grouped by
+    process name, but are never merged into a PID-identified process.
     """
     selected_windows = _validate_windows(windows)
     try:
@@ -294,6 +320,8 @@ def summarize_process_history(
         top_n = max(1, int(top_n))
     except (TypeError, ValueError, OverflowError):
         raise ValueError("invalid minimum sample, coverage, or ranking setting")
+    if not math.isfinite(min_coverage):
+        raise ValueError("min_coverage_ratio must be finite")
 
     cpu_threshold = _finite_number(cpu_high_threshold)
     memory_threshold = _finite_number(memory_high_threshold_mb)
@@ -319,11 +347,26 @@ def summarize_process_history(
             timestamp = _parse_timestamp(row.get("timestamp"))
             if not isinstance(name, str) or not name.strip() or timestamp is None:
                 continue
-            grouped.setdefault(name.strip(), []).append(row)
+
+            name = name.strip()
+            identity = _process_identity(row)
+            group_key = (
+                name,
+                identity["type"],
+                identity["pid"],
+                identity["create_time"],
+            )
+            if group_key not in grouped:
+                grouped[group_key] = {
+                    "process_name": name,
+                    "identity": identity,
+                    "rows": [],
+                }
+            grouped[group_key]["rows"].append(row)
 
     latest_candidates = list(system_timestamps)
-    for rows in grouped.values():
-        for row in rows:
+    for group in grouped.values():
+        for row in group["rows"]:
             timestamp = _parse_timestamp(row.get("timestamp"))
             if timestamp is not None:
                 latest_candidates.append(timestamp)
@@ -334,14 +377,19 @@ def summarize_process_history(
         cutoff = reference.timestamp() - duration if reference else None
         system_in_window = {
             timestamp for timestamp in system_timestamps
-            if cutoff is not None and cutoff <= timestamp.timestamp() <= reference.timestamp()
+            if cutoff is not None
+            and cutoff <= timestamp.timestamp() <= reference.timestamp()
         }
         bucket_seconds = _bucket_seconds(window_name, duration)
         process_results = []
         cpu_ranking = []
         memory_ranking = []
 
-        for process_name, rows in grouped.items():
+        for group in grouped.values():
+            process_name = group["process_name"]
+            identity = group["identity"]
+            rows = group["rows"]
+
             memory_samples = _normalize_metric(rows, "memory_mb")
             cpu_samples = _normalize_metric(rows, "cpu_percent")
             memory_selected = _select(memory_samples, cutoff, reference)
@@ -374,8 +422,17 @@ def summarize_process_history(
                 trend_threshold=5.0,
             )
 
+            identity_key = (
+                f"pid:{identity['pid']}:create:{identity['create_time']:.6f}"
+                if identity["type"] == "pid_start_time"
+                else f"name:{process_name.casefold()}"
+            )
             process_result = {
                 "process_name": process_name,
+                "process_identity": identity["type"],
+                "process_identity_key": identity_key,
+                "process_pid": identity["pid"],
+                "process_create_time": identity["create_time"],
                 "observations": max(len(memory_selected), len(cpu_selected)),
                 "recorded_snapshot_ratio": recorded_ratio,
                 "memory": memory,
@@ -383,29 +440,42 @@ def summarize_process_history(
             }
             process_results.append(process_result)
 
+            ranking_identity = {
+                "process_name": process_name,
+                "process_identity": identity["type"],
+                "process_identity_key": identity_key,
+                "process_pid": identity["pid"],
+                "process_create_time": identity["create_time"],
+                "recorded_snapshot_ratio": recorded_ratio,
+            }
             if cpu["statistics"]["status"] == "available":
                 cpu_ranking.append({
-                    "process_name": process_name,
+                    **ranking_identity,
                     "median": cpu["statistics"]["median"],
                     "p95": cpu["statistics"]["p95"],
                     "peak": cpu["statistics"]["peak"],
                     "samples": cpu["statistics"]["samples"],
-                    "recorded_snapshot_ratio": recorded_ratio,
                     "high_usage": cpu["statistics"]["high_usage"],
                 })
 
             if memory["statistics"]["status"] == "available":
                 memory_ranking.append({
-                    "process_name": process_name,
+                    **ranking_identity,
                     "median": memory["statistics"]["median"],
                     "p95": memory["statistics"]["p95"],
                     "peak": memory["statistics"]["peak"],
                     "samples": memory["statistics"]["samples"],
-                    "recorded_snapshot_ratio": recorded_ratio,
                     "high_usage": memory["statistics"]["high_usage"],
                 })
 
-        process_results.sort(key=lambda item: item["process_name"].casefold())
+        process_results.sort(
+            key=lambda item: (
+                item["process_name"].casefold(),
+                item["process_identity"],
+                item["process_pid"] or 0,
+                item["process_create_time"] or 0.0,
+            )
+        )
         cpu_ranking.sort(
             key=lambda item: (item["median"], item["p95"], item["peak"]),
             reverse=True,

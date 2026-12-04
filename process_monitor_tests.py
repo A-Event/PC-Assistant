@@ -81,6 +81,47 @@ class ProcessMonitorTests(unittest.TestCase):
             200.0,
         )
 
+    def test_snapshot_preserves_per_pid_identity_for_same_name(self):
+        monitor = ProcessMonitor()
+        first = FakeProcess(
+            111,
+            "worker.exe",
+            100 * 1024 ** 2,
+            [0, 20],
+            create_time=1000.0,
+        )
+        second = FakeProcess(
+            222,
+            "worker.exe",
+            200 * 1024 ** 2,
+            [0, 40],
+            create_time=2000.0,
+        )
+
+        with patch(
+            "pc_assistant.process_monitor.psutil.process_iter",
+            return_value=[first, second],
+        ), patch(
+            "pc_assistant.process_monitor.psutil.cpu_count",
+            return_value=2,
+        ):
+            snapshot = monitor.update()
+
+        grouped = snapshot["by_ram"][0]
+        self.assertEqual(grouped["process_count"], 2)
+        self.assertEqual(
+            {
+                (item["pid"], item["create_time"])
+                for item in grouped["instances"]
+            },
+            {(111, 1000.0), (222, 2000.0)},
+        )
+        grouped["instances"][0]["pid"] = -1
+        self.assertNotEqual(
+            monitor.by_ram[0]["instances"][0]["pid"],
+            -1,
+        )
+
     def test_reused_pid_replaces_cached_process_object(self):
         monitor = ProcessMonitor()
         first = FakeProcess(

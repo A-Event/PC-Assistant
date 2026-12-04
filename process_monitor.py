@@ -1,4 +1,5 @@
 
+import math
 import time
 
 import psutil
@@ -84,6 +85,7 @@ class ProcessMonitor:
                         "cpu_percent": 0.0,
                         "memory_mb": 0.0,
                         "pids": [],
+                        "instances": [],
                     }
 
                 item = grouped[name]
@@ -92,6 +94,27 @@ class ProcessMonitor:
                 item["cpu_percent"] += cpu
                 item["memory_mb"] += memory_mb
                 item["pids"].append(pid)
+
+                try:
+                    identity_create_time = (
+                        float(process_start_time)
+                        if process_start_time is not None
+                        else None
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    identity_create_time = None
+                if (
+                    identity_create_time is not None
+                    and not math.isfinite(identity_create_time)
+                ):
+                    identity_create_time = None
+
+                item["instances"].append({
+                    "pid": int(pid),
+                    "create_time": identity_create_time,
+                    "memory_mb": round(memory_mb, 1),
+                    "cpu_percent": round(cpu, 1),
+                })
 
             except (
                 psutil.NoSuchProcess,
@@ -142,14 +165,24 @@ class ProcessMonitor:
 
         return self.get_snapshot()
 
+    @staticmethod
+    def _copy_process_item(item):
+        copied = dict(item)
+        copied["pids"] = list(item.get("pids", []))
+        copied["instances"] = [
+            dict(instance)
+            for instance in item.get("instances", [])
+        ]
+        return copied
+
     def get_snapshot(self):
         return {
             "by_ram": [
-                dict(item)
+                self._copy_process_item(item)
                 for item in self.by_ram
             ],
             "by_cpu": [
-                dict(item)
+                self._copy_process_item(item)
                 for item in self.by_cpu
             ],
             "timestamp": self.last_update,
