@@ -69,5 +69,74 @@ class LiveDiagnosticsRamPressureTests(unittest.TestCase):
                 self.assertIsNone(self.ram_warning(self.analyze(streak=value)))
 
 
+    def test_extreme_ram_percent_alone_does_not_create_high_confidence(self):
+        result = self.ram_warning(
+            self.analyze(ram=98, available_ram=4.0, streak=16)
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["confidence"], "medium")
+        self.assertEqual(result["priority"], 2)
+
+    def test_very_low_available_ram_without_high_utilization_stays_medium(self):
+        result = self.ram_warning(
+            self.analyze(ram=70, available_ram=0.3, streak=16)
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["confidence"], "medium")
+        self.assertEqual(result["priority"], 2)
+
+
+class LiveDiagnosticsCpuPressureTests(unittest.TestCase):
+
+    def analyze(self, cpu=95, streak=8):
+        return analyze_system(
+            cpu=cpu,
+            ram=50,
+            available_ram=8.0,
+            cpu_high_streak=streak,
+            by_cpu=[],
+            by_ram=[],
+            cpu_limit=85,
+            ram_limit=90,
+            ram_pressure_streak=0,
+        )
+
+    def cpu_warning(self, diagnoses):
+        return next(
+            (item for item in diagnoses if item.get("issue_id") == "cpu_pressure"),
+            None,
+        )
+
+    def test_seven_samples_do_not_create_cpu_warning(self):
+        self.assertIsNone(self.cpu_warning(self.analyze(streak=7)))
+
+    def test_eight_samples_create_medium_confidence_warning(self):
+        result = self.cpu_warning(self.analyze(streak=8))
+        self.assertIsNotNone(result)
+        self.assertEqual(result["confidence"], "medium")
+
+    def test_fifteen_extreme_samples_are_not_yet_high_confidence(self):
+        result = self.cpu_warning(self.analyze(cpu=97, streak=15))
+        self.assertIsNotNone(result)
+        self.assertEqual(result["confidence"], "medium")
+
+    def test_sixteen_extreme_samples_create_high_confidence(self):
+        result = self.cpu_warning(self.analyze(cpu=97, streak=16))
+        self.assertIsNotNone(result)
+        self.assertEqual(result["confidence"], "high")
+
+    def test_sustained_but_not_extreme_cpu_stays_medium(self):
+        result = self.cpu_warning(self.analyze(cpu=94, streak=20))
+        self.assertIsNotNone(result)
+        self.assertEqual(result["confidence"], "medium")
+        self.assertEqual(result["priority"], 2)
+
+    def test_invalid_cpu_streak_cannot_raise_confidence(self):
+        for value in (None, -1, float("nan"), "invalid", True, 2.5):
+            with self.subTest(value=value):
+                result = self.cpu_warning(self.analyze(streak=value))
+                self.assertIsNone(result)
+
+
 if __name__ == "__main__":
     unittest.main()
