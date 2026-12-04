@@ -82,6 +82,7 @@ class LongTermAnalyticsTests(unittest.TestCase):
             rows,
             "cpu_percent",
             windows={"2m": 120},
+            threshold=2,
         )
 
         self.assertEqual(result["windows"]["2m"]["status"], "rising")
@@ -118,6 +119,7 @@ class LongTermAnalyticsTests(unittest.TestCase):
             rows,
             "cpu_percent",
             windows={"2m": 120},
+            threshold=2,
         )
 
         self.assertEqual(result["valid_samples"], 8)
