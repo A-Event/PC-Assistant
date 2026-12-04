@@ -246,15 +246,17 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         }]
 
         gamer_output = monitor.render_diagnostics()
-        self.assertIn("Влияние на игры и отзывчивость", gamer_output)
+        self.assertIn("Как это может сказаться на игре", gamer_output)
         self.assertIn("Как это может повлиять на игру", gamer_output)
-        self.assertIn("Основание оценки", gamer_output)
+        self.assertIn("Почему мы так считаем", gamer_output)
+        self.assertIn("Показатели ПК", gamer_output)
 
         monitor.explanation_style = "professional"
         professional_output = monitor.render_diagnostics()
         self.assertIn("Технический контекст", professional_output)
         self.assertIn("Контроль результата", professional_output)
-        self.assertNotIn("Влияние на игры и отзывчивость", professional_output)
+        self.assertIn("Технические показатели", professional_output)
+        self.assertNotIn("Как это может сказаться на игре", professional_output)
 
     def test_render_diagnostics_handles_missing_device_profile(self):
         monitor = self.make_monitor()
