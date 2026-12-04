@@ -1292,20 +1292,25 @@ class LiveMonitor:
         ):
             return
 
-        if self.disk is None:
-            self.last_history_update = now
+        disk = getattr(self, "disk", None)
+        if disk is None:
             self.add_event(
                 "history_disk_unavailable",
-                "История не сохранена: системный диск пока недоступен.",
+                "Системный диск не прочитан; история CPU/RAM и процессов будет сохранена без дисковых показателей.",
             )
-            return
 
         info = {
             "cpu_usage_percent": self.raw_cpu,
             "ram_used_percent": self.raw_ram,
             "ram_available_gb": self.available_ram,
-            "disk_used_percent": self.disk.percent,
-            "disk_free_gb": self.disk.free / (1024 ** 3),
+            "disk_used_percent": (
+                getattr(disk, "percent", None) if disk is not None else None
+            ),
+            "disk_free_gb": (
+                disk.free / (1024 ** 3)
+                if disk is not None and getattr(disk, "free", None) is not None
+                else None
+            ),
         }
 
         processes = None

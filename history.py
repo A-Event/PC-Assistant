@@ -36,7 +36,7 @@ def _validate_number(value, name, minimum=None, maximum=None):
     """Проверяет числовое значение перед сохранением."""
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(
             f"Некорректное значение {name}"
         )
@@ -57,6 +57,21 @@ def _validate_number(value, name, minimum=None, maximum=None):
         )
 
     return number
+
+
+def _validate_optional_number(value, name, minimum=None, maximum=None):
+    """Treat unavailable or invalid optional hardware data as unknown."""
+    if value is None:
+        return None
+    try:
+        return _validate_number(
+            value,
+            name,
+            minimum=minimum,
+            maximum=maximum,
+        )
+    except ValueError:
+        return None
 
 
 def _validate_info(info):
@@ -82,13 +97,15 @@ def _validate_info(info):
             "ram_available_gb",
             0,
         ),
-        "disk_used_percent": _validate_number(
+        # Disk data can be temporarily unavailable while CPU/RAM monitoring
+        # and process history remain perfectly usable.
+        "disk_used_percent": _validate_optional_number(
             info.get("disk_used_percent"),
             "disk_used_percent",
             0,
             100,
         ),
-        "disk_free_gb": _validate_number(
+        "disk_free_gb": _validate_optional_number(
             info.get("disk_free_gb"),
             "disk_free_gb",
             0,
@@ -655,6 +672,14 @@ def record_and_compare(info, processes=None, load_context=None):
 
         elapsed = current_time - previous_time
 
+        current_disk_free = validated["disk_free_gb"]
+        previous_disk_free = previous["disk_free_gb"]
+        disk_free_difference = (
+            round(current_disk_free - previous_disk_free, 2)
+            if current_disk_free is not None and previous_disk_free is not None
+            else None
+        )
+
         result.update({
             "previous_timestamp": previous["timestamp"],
             "elapsed_seconds": int(elapsed.total_seconds()),
@@ -673,11 +698,7 @@ def record_and_compare(info, processes=None, load_context=None):
                 - previous["ram_available_gb"],
                 2,
             ),
-            "disk_free_difference": round(
-                validated["disk_free_gb"]
-                - previous["disk_free_gb"],
-                2,
-            ),
+            "disk_free_difference": disk_free_difference,
         })
 
     return result

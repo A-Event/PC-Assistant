@@ -528,6 +528,36 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(observation["tracker_status"], "unclassified")
 
     @patch("pc_assistant.live_monitor.history.record_and_compare")
+    def test_save_history_continues_when_disk_is_unavailable(self, record_mock):
+        monitor = self.make_monitor()
+        monitor.last_history_update = 0
+        monitor.disk = None
+        monitor.events = []
+        monitor.event_times = {}
+        monitor.process_snapshot = {"by_ram": [], "by_cpu": []}
+        monitor.last_process_update = 100
+        monitor.build_load_context_observation = lambda now=None: {
+            "context": "unknown",
+            "status": "insufficient_data",
+            "confidence": "none",
+            "tracker_status": "unclassified",
+            "samples": 0,
+            "coverage_ratio": 0.0,
+            "max_gap_seconds": 0.0,
+        }
+
+        monitor.save_history_if_due(now=100)
+
+        record_mock.assert_called_once()
+        info = record_mock.call_args.args[0]
+        self.assertEqual(info["cpu_usage_percent"], monitor.raw_cpu)
+        self.assertEqual(info["ram_used_percent"], monitor.raw_ram)
+        self.assertIsNone(info["disk_used_percent"])
+        self.assertIsNone(info["disk_free_gb"])
+        self.assertEqual(monitor.last_history_update, 100)
+        self.assertTrue(any("без дисковых показателей" in item for item in monitor.events))
+
+    @patch("pc_assistant.live_monitor.history.record_and_compare")
     def test_save_history_persists_stage3_context(self, record_mock):
         monitor = self.make_monitor()
         monitor.last_history_update = 0

@@ -89,6 +89,44 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("process_instance_snapshots", tables)
         self.assertIn("load_context_snapshots", tables)
 
+    def test_disk_unavailable_does_not_block_core_history(self):
+        info = self.make_info()
+        info["disk_used_percent"] = None
+        info["disk_free_gb"] = None
+
+        result = history.record_and_compare(info)
+        rows = history.get_history()
+
+        self.assertFalse(result["has_previous"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["cpu_percent"], 30)
+        self.assertEqual(rows[0]["ram_percent"], 60)
+        self.assertIsNone(rows[0]["disk_percent"])
+        self.assertIsNone(rows[0]["disk_free_gb"])
+
+    def test_invalid_optional_disk_values_are_recorded_as_unknown(self):
+        info = self.make_info()
+        info["disk_used_percent"] = float("nan")
+        info["disk_free_gb"] = -1
+
+        history.record_and_compare(info)
+        row = history.get_history()[0]
+
+        self.assertEqual(row["cpu_percent"], 30)
+        self.assertIsNone(row["disk_percent"])
+        self.assertIsNone(row["disk_free_gb"])
+
+    def test_disk_free_difference_is_unknown_when_either_snapshot_lacks_disk_data(self):
+        first = self.make_info()
+        second = self.make_info(cpu=45, ram=65)
+        second["disk_free_gb"] = None
+
+        history.record_and_compare(first)
+        result = history.record_and_compare(second)
+
+        self.assertEqual(result["cpu_difference"], 15)
+        self.assertIsNone(result["disk_free_difference"])
+
     def test_record_and_read_system_history(self):
         result = history.record_and_compare(
             self.make_info()
