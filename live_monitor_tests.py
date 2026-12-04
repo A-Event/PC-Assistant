@@ -834,6 +834,16 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor._viewport_height = 900
         monitor._scroll_offset = 300.0
         monitor._wheel_delta_remainder = 0.0
+        monitor._pending_scroll_offset = None
+        monitor._scroll_update_job = None
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = []
+
+            def after(self, delay, callback):
+                self.callbacks.append(callback)
+                return "scroll-job"
 
         class FakeFrame:
             def __init__(self):
@@ -846,6 +856,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
             def set(self, first, last):
                 pass
 
+        monitor.root = FakeRoot()
         monitor.main_frame = FakeFrame()
         monitor.scrollbar = FakeScrollbar()
 
@@ -853,9 +864,108 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor._scroll_offset, 300.0)
         monitor.on_mousewheel(SimpleNamespace(delta=60))
 
-        self.assertEqual(monitor._scroll_offset, 252.0)
+        self.assertEqual(monitor._scroll_offset, 300.0)
+        self.assertEqual(monitor._pending_scroll_offset, 252.0)
         self.assertEqual(monitor._wheel_delta_remainder, 0.0)
+        self.assertEqual(len(monitor.root.callbacks), 1)
+        self.assertEqual(monitor.main_frame.positions, [])
+
+        monitor.root.callbacks[0]()
+        self.assertEqual(monitor._scroll_offset, 252.0)
+        self.assertIsNone(monitor._pending_scroll_offset)
         self.assertEqual(monitor.main_frame.positions[-1], {"y": -252})
+
+
+    def test_fast_mousewheel_burst_is_coalesced_into_one_frame_move(self):
+        monitor = self.make_monitor()
+        monitor._content_height = 2400
+        monitor._viewport_height = 900
+        monitor._scroll_offset = 900.0
+        monitor._wheel_delta_remainder = 0.0
+        monitor._pending_scroll_offset = None
+        monitor._scroll_update_job = None
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = []
+                self.delays = []
+
+            def after(self, delay, callback):
+                self.delays.append(delay)
+                self.callbacks.append(callback)
+                return "scroll-job"
+
+        class FakeFrame:
+            def __init__(self):
+                self.positions = []
+
+            def place_configure(self, **kwargs):
+                self.positions.append(kwargs)
+
+        class FakeScrollbar:
+            def __init__(self):
+                self.updates = []
+
+            def set(self, first, last):
+                self.updates.append((first, last))
+
+        monitor.root = FakeRoot()
+        monitor.main_frame = FakeFrame()
+        monitor.scrollbar = FakeScrollbar()
+
+        for _ in range(10):
+            monitor.on_mousewheel(SimpleNamespace(delta=120))
+
+        self.assertEqual(monitor._scroll_offset, 900.0)
+        self.assertEqual(monitor._pending_scroll_offset, 420.0)
+        self.assertEqual(len(monitor.root.callbacks), 1)
+        self.assertEqual(monitor.root.delays, [16])
+        self.assertEqual(monitor.main_frame.positions, [])
+
+        monitor.root.callbacks[0]()
+
+        self.assertEqual(monitor._scroll_offset, 420.0)
+        self.assertIsNone(monitor._pending_scroll_offset)
+        self.assertEqual(monitor.main_frame.positions, [{"y": -420}])
+        self.assertEqual(len(monitor.scrollbar.updates), 1)
+
+    def test_scrollbar_command_commits_pending_wheel_movement_first(self):
+        monitor = self.make_monitor()
+        monitor._content_height = 2400
+        monitor._viewport_height = 900
+        monitor._scroll_offset = 900.0
+        monitor._pending_scroll_offset = 852.0
+        monitor._scroll_update_job = "scroll-job"
+
+        class FakeRoot:
+            def __init__(self):
+                self.cancelled = []
+
+            def after_cancel(self, job):
+                self.cancelled.append(job)
+
+        class FakeFrame:
+            def __init__(self):
+                self.positions = []
+
+            def place_configure(self, **kwargs):
+                self.positions.append(kwargs)
+
+        class FakeScrollbar:
+            def set(self, first, last):
+                pass
+
+        monitor.root = FakeRoot()
+        monitor.main_frame = FakeFrame()
+        monitor.scrollbar = FakeScrollbar()
+
+        monitor.scroll_content("moveto", "0.5")
+
+        self.assertEqual(monitor.root.cancelled, ["scroll-job"])
+        self.assertEqual(monitor._scroll_offset, 750.0)
+        self.assertIsNone(monitor._pending_scroll_offset)
+        self.assertIsNone(monitor._scroll_update_job)
+        self.assertEqual(monitor.main_frame.positions[-1], {"y": -750})
 
     def test_resize_scroll_frame_schedules_metrics_refresh(self):
         monitor = self.make_monitor()

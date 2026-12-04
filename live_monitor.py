@@ -127,6 +127,8 @@ class LiveMonitor:
         self._viewport_height = 0
         self._last_content_size = None
         self._wheel_delta_remainder = 0.0
+        self._pending_scroll_offset = None
+        self._scroll_update_job = None
 
         self.main_frame.bind(
             "<Configure>",
@@ -291,7 +293,29 @@ class LiveMonitor:
             self.main_frame.winfo_height(),
         )
         self._viewport_height = max(0, self.viewport.winfo_height())
-        self._apply_scroll_offset(self._scroll_offset)
+        target = self._pending_scroll_offset
+        if target is None:
+            target = self._scroll_offset
+        self._apply_scroll_offset(target)
+
+    def _flush_pending_scroll(self):
+        """Apply the latest wheel position once per scheduled render interval."""
+        self._scroll_update_job = None
+        target = self._pending_scroll_offset
+        self._pending_scroll_offset = None
+        if target is not None:
+            self._apply_scroll_offset(target)
+
+    def _commit_pending_scroll(self):
+        """Finish a queued wheel movement before another scroll control acts."""
+        job = getattr(self, "_scroll_update_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except (tk.TclError, AttributeError):
+                pass
+            self._scroll_update_job = None
+        self._flush_pending_scroll()
 
     def _apply_scroll_offset(self, offset):
         """Move the content frame inside its clipped parent viewport."""
@@ -325,6 +349,7 @@ class LiveMonitor:
         if not args:
             return
 
+        self._commit_pending_scroll()
         command = str(args[0])
         if command == "moveto" and len(args) >= 2:
             try:
@@ -367,9 +392,26 @@ class LiveMonitor:
         steps = int(self._wheel_delta_remainder / 120)
         if steps:
             self._wheel_delta_remainder -= steps * 120
-            self._apply_scroll_offset(
-                self._scroll_offset - steps * 48
+            base_offset = self._pending_scroll_offset
+            if base_offset is None:
+                base_offset = self._scroll_offset
+
+            maximum = max(
+                0.0,
+                float(self._content_height - self._viewport_height),
             )
+            self._pending_scroll_offset = min(
+                max(base_offset - steps * 48, 0.0),
+                maximum,
+            )
+
+            # Coalesce bursts of wheel events into at most one frame move
+            # per ~16 ms instead of moving the whole widget for every event.
+            if self._scroll_update_job is None:
+                self._scroll_update_job = self.root.after(
+                    16,
+                    self._flush_pending_scroll,
+                )
 
         return "break"
 
@@ -1930,13 +1972,20 @@ class LiveMonitor:
 
         self.running = False
 
-        pending_job = getattr(self, "_scroll_region_job", None)
-        if pending_job is not None:
-            try:
-                self.root.after_cancel(pending_job)
-            except tk.TclError:
-                pass
-            self._scroll_region_job = None
+        pending_jobs = (
+            getattr(self, "_scroll_region_job", None),
+            getattr(self, "_scroll_update_job", None),
+        )
+        for pending_job in pending_jobs:
+            if pending_job is not None:
+                try:
+                    self.root.after_cancel(pending_job)
+                except tk.TclError:
+                    pass
+
+        self._scroll_region_job = None
+        self._scroll_update_job = None
+        self._pending_scroll_offset = None
 
         self.process_monitor.reset()
         self.diagnostic_engine.reset()
