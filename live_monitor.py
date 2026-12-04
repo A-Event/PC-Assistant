@@ -1055,6 +1055,26 @@ class LiveMonitor:
                 except Exception:
                     pass
 
+        # Stage 3 has its own short rolling window and hysteresis state.
+        # Clear both so observations on opposite sides of a long pause are
+        # never classified as one continuous workload.
+        recent = getattr(self, "stage3_recent_samples", None)
+        if hasattr(recent, "clear"):
+            recent.clear()
+        tracker = getattr(self, "stage3_context_tracker", None)
+        reset_tracker = getattr(tracker, "reset", None)
+        if callable(reset_tracker):
+            try:
+                reset_tracker()
+            except Exception:
+                pass
+        self.current_load_context = {
+            "context": "unknown",
+            "status": "insufficient_data",
+            "confidence": "none",
+        }
+        self.previous_ram = None
+
         self.trend_diagnoses = []
         self.correlation_diagnoses = []
         self.diagnoses = []

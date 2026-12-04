@@ -7,7 +7,9 @@ diagnostics, long-term history analysis, and device-specific context.
 
 - **Stage 1 — live diagnostics:** monitors CPU, RAM, the system drive, and selected
   processes; combines related signals, explains their evidence, and suggests
-  non-destructive checks. Diagnostic severity is independent of explanation style.
+  non-destructive checks. A gap longer than two seconds in the high-frequency
+  metrics loop resets time-series continuity rather than treating a pause as
+  sustained load. Diagnostic severity is independent of explanation style.
 - **Stage 2 — long-term history:** analyzes saved system and selected-process
   observations over rolling 1-hour, 24-hour, and 7-day windows. It reports trends
   and recurring patterns without treating missing process observations as zero.

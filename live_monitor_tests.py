@@ -54,6 +54,8 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor.diagnostic_status = "healthy"
         monitor.events = []
         monitor.event_times = {}
+        monitor.stage3_recent_samples = [ {"cpu_percent": 20} ]
+        monitor.previous_ram = 42
 
         class Resettable:
             def __init__(self):
@@ -81,6 +83,9 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(trend.reset_calls, 1)
         self.assertEqual(correlation.reset_calls, 1)
         self.assertEqual(engine.reset_calls, 1)
+        self.assertEqual(monitor.stage3_recent_samples, [])
+        self.assertIsNone(monitor.previous_ram)
+        self.assertEqual(monitor.current_load_context["context"], "unknown")
         self.assertEqual(monitor.diagnoses, [])
         self.assertEqual(monitor.diagnostic_status, "collecting")
         self.assertTrue(any("перерыв в сборе" in item for item in monitor.events))
