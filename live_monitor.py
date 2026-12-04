@@ -293,7 +293,7 @@ class LiveMonitor:
             self.main_frame.winfo_height(),
         )
         self._viewport_height = max(0, self.viewport.winfo_height())
-        target = self._pending_scroll_offset
+        target = getattr(self, "_pending_scroll_offset", None)
         if target is None:
             target = self._scroll_offset
         self._apply_scroll_offset(target)
@@ -301,7 +301,7 @@ class LiveMonitor:
     def _flush_pending_scroll(self):
         """Apply the latest wheel position once per scheduled render interval."""
         self._scroll_update_job = None
-        target = self._pending_scroll_offset
+        target = getattr(self, "_pending_scroll_offset", None)
         self._pending_scroll_offset = None
         if target is not None:
             self._apply_scroll_offset(target)
@@ -392,7 +392,7 @@ class LiveMonitor:
         steps = int(self._wheel_delta_remainder / 120)
         if steps:
             self._wheel_delta_remainder -= steps * 120
-            base_offset = self._pending_scroll_offset
+            base_offset = getattr(self, "_pending_scroll_offset", None)
             if base_offset is None:
                 base_offset = self._scroll_offset
 
@@ -407,7 +407,7 @@ class LiveMonitor:
 
             # Coalesce bursts of wheel events into at most one frame move
             # per ~16 ms instead of moving the whole widget for every event.
-            if self._scroll_update_job is None:
+            if getattr(self, "_scroll_update_job", None) is None:
                 self._scroll_update_job = self.root.after(
                     16,
                     self._flush_pending_scroll,
