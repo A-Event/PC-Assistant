@@ -57,18 +57,22 @@ class SystemTrendAnalyzer:
         if timestamp is None or cpu is None or ram is None:
             return
 
-        if not 0 <= ram <= 100:
+        if not 0 <= cpu <= 100 or not 0 <= ram <= 100:
             return
 
-        # Не допускаем нарушения хронологии.
+        # Не допускаем нарушения хронологии и дублирования одного момента.
         if self.samples and timestamp < self.samples[-1]["time"]:
             return
 
-        self.samples.append({
+        sample = {
             "time": timestamp,
             "cpu": cpu,
             "ram": ram
-        })
+        }
+        if self.samples and timestamp == self.samples[-1]["time"]:
+            self.samples[-1] = sample
+        else:
+            self.samples.append(sample)
 
         cutoff = timestamp - self.history_seconds
 

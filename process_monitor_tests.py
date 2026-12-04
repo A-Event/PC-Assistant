@@ -7,7 +7,7 @@ from pc_assistant.process_monitor import ProcessMonitor
 
 class FakeProcess:
 
-    def __init__(self, pid, name, memory, cpu_values):
+    def __init__(self, pid, name, memory, cpu_values, create_time=1.0):
 
         self.pid = pid
         self.info = {
@@ -18,6 +18,7 @@ class FakeProcess:
                 (),
                 {"rss": memory},
             )(),
+            "create_time": create_time,
         }
 
         self.cpu_values = iter(cpu_values)
@@ -80,6 +81,39 @@ class ProcessMonitorTests(unittest.TestCase):
             200.0,
         )
 
+    def test_reused_pid_replaces_cached_process_object(self):
+        monitor = ProcessMonitor()
+        first = FakeProcess(
+            123,
+            "old.exe",
+            100 * 1024 ** 2,
+            [0, 20, 20],
+            create_time=100.0,
+        )
+        with patch(
+            "pc_assistant.process_monitor.psutil.process_iter",
+            return_value=[first],
+        ):
+            monitor.update()
+            monitor.update()
+
+        replacement = FakeProcess(
+            123,
+            "new.exe",
+            200 * 1024 ** 2,
+            [0, 30, 30],
+            create_time=200.0,
+        )
+        with patch(
+            "pc_assistant.process_monitor.psutil.process_iter",
+            return_value=[replacement],
+        ):
+            result = monitor.update()
+
+        self.assertIs(monitor.process_objects[123], replacement)
+        self.assertEqual(monitor.process_start_times[123], 200.0)
+        self.assertEqual(result["by_ram"][0]["name"], "new.exe")
+
     def test_reset_clears_state(self):
 
         monitor = ProcessMonitor()
@@ -91,6 +125,7 @@ class ProcessMonitorTests(unittest.TestCase):
         monitor.reset()
 
         self.assertEqual(monitor.process_objects, {})
+        self.assertEqual(monitor.process_start_times, {})
         self.assertEqual(monitor.by_ram, [])
         self.assertEqual(monitor.by_cpu, [])
         self.assertIsNone(monitor.last_update)

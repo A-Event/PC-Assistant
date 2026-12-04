@@ -14,6 +14,7 @@ class ProcessMonitor:
 
     def __init__(self):
         self.process_objects = {}
+        self.process_start_times = {}
         self.last_update = None
         self.by_ram = []
         self.by_cpu = []
@@ -27,7 +28,7 @@ class ProcessMonitor:
         cpu_count = psutil.cpu_count(logical=True) or 1
 
         for process in psutil.process_iter(
-            ["pid", "name", "memory_info"]
+            ["pid", "name", "memory_info", "create_time"]
         ):
             try:
                 pid = process.info["pid"]
@@ -40,11 +41,24 @@ class ProcessMonitor:
                 # Используем объект, полученный от process_iter().
                 # Это сохраняет совместимость с тестами и не создаёт
                 # лишний объект через psutil.Process(pid).
+                process_start_time = process.info.get("create_time")
                 proc = self.process_objects.get(pid)
+                cached_start_time = self.process_start_times.get(pid)
+
+                # PID может быть повторно выдан уже другому процессу.
+                # В таком случае нельзя использовать старый psutil.Process.
+                if (
+                    proc is not None
+                    and process_start_time is not None
+                    and cached_start_time is not None
+                    and process_start_time != cached_start_time
+                ):
+                    proc = None
 
                 if proc is None:
                     proc = process
                     self.process_objects[pid] = proc
+                    self.process_start_times[pid] = process_start_time
 
                     # Первое измерение нужно для инициализации
                     # внутреннего счётчика psutil.
@@ -95,6 +109,11 @@ class ProcessMonitor:
             for pid, process in self.process_objects.items()
             if pid in current_pids
         }
+        self.process_start_times = {
+            pid: start_time
+            for pid, start_time in self.process_start_times.items()
+            if pid in current_pids
+        }
 
         results = list(grouped.values())
 
@@ -138,6 +157,7 @@ class ProcessMonitor:
 
     def reset(self):
         self.process_objects.clear()
+        self.process_start_times.clear()
         self.by_ram = []
         self.by_cpu = []
         self.last_update = None

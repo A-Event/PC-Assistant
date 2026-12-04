@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# PC Assistant local user history and journals
+pc_assistant.db
+pc_assistant.db-journal
+pc_assistant.db-wal
+pc_assistant.db-shm

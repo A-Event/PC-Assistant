@@ -41,6 +41,33 @@ class HistoryTests(unittest.TestCase):
             "disk_free_gb": 200.0,
         }
 
+    def test_existing_database_is_migrated_to_user_data_location(self):
+        with tempfile.TemporaryDirectory() as folder:
+            legacy = Path(folder) / "legacy.db"
+            target = Path(folder) / "user-data" / "pc_assistant.db"
+
+            with closing(history.sqlite3.connect(legacy)) as connection:
+                connection.execute(
+                    "CREATE TABLE migration_marker (value TEXT)"
+                )
+                connection.execute(
+                    "INSERT INTO migration_marker (value) VALUES ('preserved')"
+                )
+                connection.commit()
+
+            with patch.object(history, "DATABASE_PATH", target), patch.object(
+                history, "DEFAULT_DATABASE_PATH", target
+            ), patch.object(history, "LEGACY_DATABASE_PATH", legacy):
+                history.initialize_database()
+
+                self.assertTrue(target.exists())
+                with closing(history.sqlite3.connect(target)) as connection:
+                    row = connection.execute(
+                        "SELECT value FROM migration_marker"
+                    ).fetchone()
+
+            self.assertEqual(row[0], "preserved")
+
     def test_database_initialization(self):
         self.assertTrue(self.database.exists())
 

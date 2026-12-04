@@ -137,6 +137,77 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(by_cpu, [])
         self.assertEqual(by_ram, [])
 
+    def test_warmup_handles_missing_or_malformed_history(self):
+        monitor = self.make_monitor()
+        monitor.trend_analyzer.samples = None
+        self.assertFalse(monitor.has_sufficient_diagnostic_history())
+
+        monitor.trend_analyzer.samples = [{"time": "invalid"}] * 24
+        self.assertFalse(monitor.has_sufficient_diagnostic_history())
+
+    def test_disk_warning_is_not_delayed_by_warmup(self):
+        monitor = self.make_monitor()
+        monitor.raw_cpu = 20
+        monitor.raw_ram = 50
+        monitor.available_ram = 8
+        monitor.disk = SimpleNamespace(
+            percent=96,
+            free=12 * 1024 ** 3,
+        )
+        monitor.trend_diagnoses = []
+        monitor.correlation_diagnoses = []
+
+        signals = monitor.collect_diagnostic_signals(now=100)
+
+        self.assertTrue(any(
+            item.get("issue_id") == "disk_space_pressure"
+            for item in signals
+        ))
+
+    def test_render_diagnostics_uses_selected_explanation_style(self):
+        monitor = self.make_monitor()
+        monitor.explanation_style = "gamer"
+        monitor.device_profile = {"ram_total_gb": 16}
+        monitor.diagnoses = [{
+            "issue_id": "cpu_pressure",
+            "category": "cpu",
+            "level": "warning",
+            "priority": 2,
+            "confidence": "medium",
+            "confidence_reason": "Нагрузка сохраняется.",
+            "title": "Высокая нагрузка CPU",
+            "explanation": "CPU долго выше порога.",
+            "evidence": "CPU: 95.0%. Порог профиля: 85.0%.",
+            "possible_cause": "Возможная нагрузка приложения.",
+            "actions": ["Проверить процессы."],
+            "sources": ["live_diagnostics"],
+        }]
+
+        gamer_output = monitor.render_diagnostics()
+        self.assertIn("Влияние на игры и отзывчивость", gamer_output)
+        self.assertIn("Как это может повлиять на игру", gamer_output)
+        self.assertIn("Основание оценки", gamer_output)
+
+        monitor.explanation_style = "professional"
+        professional_output = monitor.render_diagnostics()
+        self.assertIn("Технический контекст", professional_output)
+        self.assertIn("Контроль результата", professional_output)
+        self.assertNotIn("Влияние на игры и отзывчивость", professional_output)
+
+    def test_render_diagnostics_handles_missing_device_profile(self):
+        monitor = self.make_monitor()
+        monitor.explanation_style = "casual"
+        monitor.diagnoses = [{
+            "issue_id": "unknown_problem",
+            "category": "unknown",
+            "level": "info",
+            "priority": 3,
+            "confidence": "low",
+            "title": "Дополнительный сигнал",
+            "actions": [],
+        }]
+        self.assertIn("Дополнительный сигнал", monitor.render_diagnostics())
+
     def test_normal_state_waits_for_minimum_history(self):
         monitor = self.make_monitor()
         monitor.trend_analyzer.samples = [

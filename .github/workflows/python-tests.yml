@@ -1,4 +1,4 @@
-name: Python tests
+name: Python tests and Windows build
 
 on:
   push:
@@ -25,8 +25,16 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install test dependencies
-        run: python -m pip install --upgrade pip psutil
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r pc_assistant/requirements.txt
+
+      - name: Compile all Python modules
+        run: python -m compileall -q pc_assistant
+
+      - name: Verify package imports
+        run: python -c "import pc_assistant.main, pc_assistant.live_monitor, pc_assistant.history, pc_assistant.device_profile; print('Package imports OK')"
 
       - name: Run complete unittest suite
         run: python -m unittest discover -s pc_assistant -p "*tests.py" -v
@@ -36,3 +44,16 @@ jobs:
 
       - name: Run diagnostic scenarios
         run: python -m pc_assistant.diagnostic_tests
+
+      - name: Install PyInstaller
+        run: python -m pip install "pyinstaller>=6.10,<7"
+
+      - name: Build Windows executable
+        run: python -m PyInstaller --noconfirm "pc_assistant/PC Assistant.spec"
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: PC-Assistant-Windows
+          path: "dist/PC Assistant.exe"
+          if-no-files-found: error

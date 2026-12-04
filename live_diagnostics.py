@@ -188,6 +188,9 @@ def analyze_system(
     cpu_limit,
     ram_limit,
     ram_pressure_streak=0,
+    disk_used_percent=None,
+    disk_free_gb=None,
+    disk_limit=90,
 ):
     """Анализирует состояние CPU и RAM."""
 
@@ -401,6 +404,60 @@ def analyze_system(
                     "Проверить процессы с высоким потреблением RAM.",
                     "Закрыть приложения, которые сейчас не нужны.",
                     "Понаблюдать, продолжает ли расти использование памяти.",
+                ],
+            )
+        )
+
+    # Системный диск. Эти показатели необязательны для старых вызовов,
+    # но если они переданы, проверяем и их.
+    disk_percent = _safe_number(disk_used_percent)
+    disk_free = _safe_number(disk_free_gb)
+    normalized_disk_limit = _safe_number(disk_limit, 90)
+
+    if (
+        disk_percent is not None
+        and disk_free is not None
+        and 0 <= disk_percent <= 100
+        and disk_free >= 0
+        and normalized_disk_limit is not None
+        and 0 < normalized_disk_limit <= 100
+        and (
+            disk_percent >= normalized_disk_limit
+            or disk_free <= 5.0
+        )
+    ):
+        critical = disk_percent >= 97 or disk_free <= 2.0
+        diagnoses.append(
+            make_diagnosis(
+                category="disk",
+                issue_id="disk_space_pressure",
+                signal_id="signal_system_disk_low_space",
+                level="critical" if critical else "warning",
+                priority=1 if critical else 2,
+                confidence="high",
+                confidence_reason=(
+                    "Занятое и свободное место получены напрямую "
+                    "из системного показателя диска."
+                ),
+                title="Заканчивается свободное место на системном диске",
+                explanation=(
+                    "На системном диске осталось мало свободного "
+                    "места. Это может мешать обновлениям, установке "
+                    "программ и сохранению файлов."
+                ),
+                evidence=(
+                    f"Занято: {disk_percent:.1f}%. "
+                    f"Свободно: {disk_free:.2f} ГБ. "
+                    f"Порог профиля: {normalized_disk_limit:.1f}%."
+                ),
+                possible_cause=(
+                    "Место могут занимать приложения, временные файлы, "
+                    "загрузки и пользовательские данные."
+                ),
+                actions=[
+                    "Проверьте категории файлов, занимающих место.",
+                    "Удаляйте только те файлы, назначение которых известно.",
+                    "При необходимости перенесите крупные личные файлы на другой накопитель.",
                 ],
             )
         )

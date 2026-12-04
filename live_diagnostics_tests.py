@@ -140,3 +140,63 @@ class LiveDiagnosticsCpuPressureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class LiveDiagnosticsDiskPressureTests(unittest.TestCase):
+
+    def analyze(self, disk_percent=95, disk_free_gb=12, disk_limit=90):
+        return analyze_system(
+            cpu=20,
+            ram=50,
+            available_ram=8,
+            cpu_high_streak=0,
+            by_cpu=[],
+            by_ram=[],
+            cpu_limit=85,
+            ram_limit=90,
+            disk_used_percent=disk_percent,
+            disk_free_gb=disk_free_gb,
+            disk_limit=disk_limit,
+        )
+
+    def disk_signal(self, results):
+        return next(
+            (item for item in results if item.get("issue_id") == "disk_space_pressure"),
+            None,
+        )
+
+    def test_disk_threshold_creates_warning(self):
+        result = self.disk_signal(self.analyze())
+        self.assertIsNotNone(result)
+        self.assertEqual(result["level"], "warning")
+        self.assertEqual(result["confidence"], "high")
+
+    def test_very_low_free_space_creates_critical_signal(self):
+        result = self.disk_signal(self.analyze(disk_percent=70, disk_free_gb=1.5))
+        self.assertIsNotNone(result)
+        self.assertEqual(result["level"], "critical")
+        self.assertEqual(result["priority"], 1)
+
+    def test_invalid_disk_measurements_are_ignored(self):
+        for percent, free in ((None, 5), (float("nan"), 5), (105, 5), (80, -1)):
+            with self.subTest(percent=percent, free=free):
+                self.assertIsNone(
+                    self.disk_signal(self.analyze(percent, free))
+                )
+
+    def test_old_call_without_disk_data_remains_compatible(self):
+        results = analyze_system(
+            cpu=20,
+            ram=50,
+            available_ram=8,
+            cpu_high_streak=0,
+            by_cpu=[],
+            by_ram=[],
+            cpu_limit=85,
+            ram_limit=90,
+        )
+        self.assertTrue(any(
+            item.get("issue_id") == "system_normal_state"
+            for item in results
+        ))

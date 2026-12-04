@@ -8,11 +8,23 @@ from datetime import datetime
 from collections import deque
 
 from pc_assistant import history
-from pc_assistant.process_monitor import ProcessMonitor
+from pc_assistant.analytics import format_trend, summarize_system_history
+from pc_assistant.device_profile import build_device_profile, format_device_profile
+from pc_assistant.diagnostic_engine import DiagnosticEngine
+from pc_assistant.explanation_styles import (
+    STYLES,
+    adapt_explanation,
+    default_style_for_profile,
+    normalize_style,
+)
 from pc_assistant.live_diagnostics import analyze_system
 from pc_assistant.live_trends import SystemTrendAnalyzer
+from pc_assistant.preferences import load_settings, save_settings
+from pc_assistant.process_monitor import ProcessMonitor
+from pc_assistant.recommendations import build_recommendation_guidance
 from pc_assistant.system_correlations import SystemCorrelationAnalyzer
-from pc_assistant.diagnostic_engine import DiagnosticEngine
+from pc_assistant.system_info import get_system_drive, get_system_info
+from pc_assistant.user_profiles import get_profile_limits
 
 
 # =====================================
@@ -34,24 +46,27 @@ CPU_SUSTAINED_SECONDS = 2.0
 PROCESS_DATA_MAX_AGE = 2.5
 DIAGNOSTIC_WARMUP_SECONDS = 24.0
 DIAGNOSTIC_WARMUP_SAMPLES = 24
-
-PROFILE_LIMITS = {
-    "gaming": {"cpu": 70, "ram": 85},
-    "normal": {"cpu": 85, "ram": 90},
-    "advanced": {"cpu": 60, "ram": 80},
-}
+ANALYTICS_REFRESH_SECONDS = 15.0
 
 
 class LiveMonitor:
 
     def __init__(self, profile):
 
-        self.profile = profile
+        self.profile = profile if isinstance(profile, dict) else {}
+        self.limits = get_profile_limits(self.profile)
 
-        self.limits = PROFILE_LIMITS.get(
-            profile.get("mode", "normal"),
-            PROFILE_LIMITS["normal"],
+        stored_style = load_settings().get("explanation_style")
+        self.explanation_style = normalize_style(
+            stored_style or default_style_for_profile(self.profile.get("mode"))
         )
+        self.device_facts = get_system_info()
+        self.device_profile = build_device_profile(
+            self.profile,
+            facts=self.device_facts,
+        )
+        self.last_analytics_update = 0.0
+        self.system_drive = get_system_drive()
 
         self.root = tk.Tk()
         self.root.title("PC Assistant — Мониторинг")
@@ -130,7 +145,10 @@ class LiveMonitor:
         self.display_cpu = 0.0
         self.display_ram = 0.0
 
-        self.disk = psutil.disk_usage("C:\\")
+        try:
+            self.disk = psutil.disk_usage(self.system_drive)
+        except (OSError, PermissionError, psutil.Error):
+            self.disk = None
 
         self.last_metrics_update = 0.0
         self.last_process_update = 0.0
@@ -309,6 +327,62 @@ class LiveMonitor:
             pady=12,
         )
 
+        # Индивидуальный профиль устройства
+        device_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+        device_frame.pack(fill="x", padx=20, pady=5)
+
+        tk.Label(
+            device_frame,
+            text="ПРОФИЛЬ ЭТОГО УСТРОЙСТВА",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.device_label = tk.Label(
+            device_frame,
+            text=format_device_profile(self.device_profile),
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+        )
+        self.device_label.pack(fill="x", pady=(5, 0))
+
+        # Историческая аналитика
+        analytics_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+        analytics_frame.pack(fill="x", padx=20, pady=5)
+
+        tk.Label(
+            analytics_frame,
+            text="ИСТОРИЯ И ТЕНДЕНЦИИ",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.analytics_label = tk.Label(
+            analytics_frame,
+            text="Сбор истории для анализа...",
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+        )
+        self.analytics_label.pack(fill="x", pady=(5, 0))
+
         # Диагностика
 
         diagnosis_frame = tk.Frame(
@@ -324,13 +398,47 @@ class LiveMonitor:
             pady=5,
         )
 
-        tk.Label(
+        diagnosis_header = tk.Frame(
             diagnosis_frame,
+            bg="#222938",
+        )
+        diagnosis_header.pack(fill="x", pady=(0, 10))
+
+        tk.Label(
+            diagnosis_header,
             text="ИНТЕЛЛЕКТУАЛЬНАЯ ДИАГНОСТИКА",
             font=("Segoe UI", 12, "bold"),
             fg="white",
             bg="#222938",
-        ).pack(anchor="w", pady=(0, 10))
+        ).pack(side="left", anchor="w")
+
+        tk.Label(
+            diagnosis_header,
+            text="Стиль объяснений:",
+            font=("Segoe UI", 9),
+            fg="#aab6c8",
+            bg="#222938",
+        ).pack(side="left", padx=(15, 5))
+
+        self.style_names = {
+            item["name"]: item["id"]
+            for item in (
+                {"id": key, "name": value["name"]}
+                for key, value in STYLES.items()
+            )
+        }
+        self.style_selector = ttk.Combobox(
+            diagnosis_header,
+            values=list(self.style_names),
+            state="readonly",
+            width=23,
+        )
+        self.style_selector.set(STYLES[self.explanation_style]["name"])
+        self.style_selector.pack(side="left")
+        self.style_selector.bind(
+            "<<ComboboxSelected>>",
+            self.on_explanation_style_changed,
+        )
 
         self.diagnosis_label = tk.Label(
             diagnosis_frame,
@@ -459,6 +567,86 @@ class LiveMonitor:
             font=("Segoe UI", 10, "bold"),
             cursor="hand2",
         ).pack(side="right")
+
+    def on_explanation_style_changed(self, event=None):
+        """Change only presentation; diagnostic profile and thresholds stay intact."""
+        selected = self.style_names.get(self.style_selector.get(), "casual")
+        self.explanation_style = normalize_style(selected)
+        save_settings({
+            "explanation_style": self.explanation_style,
+        })
+        if hasattr(self, "diagnosis_label"):
+            self.diagnosis_label.config(text=self.render_diagnostics())
+
+    def refresh_historical_analytics(self, now=None, force=False):
+        if now is None:
+            now = time.monotonic()
+
+        if (
+            not force
+            and now - self.last_analytics_update < ANALYTICS_REFRESH_SECONDS
+        ):
+            return
+
+        try:
+            rows = history.get_history(limit=30)
+            summary = summarize_system_history(rows)
+            self.device_profile = build_device_profile(
+                self.profile,
+                samples=rows,
+                facts=self.device_facts,
+            )
+            self.device_label.config(
+                text=format_device_profile(self.device_profile)
+            )
+
+            lines = [
+                f"Измерений в окне: {summary['sample_count']}",
+                format_trend("CPU", summary["cpu"]),
+                format_trend("RAM", summary["ram"]),
+                format_trend("Занятое место на диске", summary["disk"]),
+            ]
+
+            # Show trends only for processes active in the current snapshot.
+            process_names = []
+            for item in self.by_ram[:3] + self.by_cpu[:3]:
+                name = item.get("name")
+                if name and name not in process_names:
+                    process_names.append(name)
+
+            process_lines = []
+            for name in process_names[:3]:
+                process_result = history.analyze_process_history(
+                    name,
+                    limit=60,
+                )
+                memory_trend = process_result["memory"]
+                cpu_trend = process_result["cpu"]
+                if (
+                    memory_trend["status"] == "insufficient_data"
+                    and cpu_trend["status"] == "insufficient_data"
+                ):
+                    continue
+                process_lines.append(
+                    f"{name}: "
+                    f"RAM {memory_trend['status']} "
+                    f"({memory_trend['change']:+.1f} МБ); "
+                    f"CPU {cpu_trend['status']} "
+                    f"({cpu_trend['change']:+.1f} п.п.)"
+                )
+
+            if process_lines:
+                lines.append("Активные процессы:")
+                lines.extend(process_lines)
+
+            self.analytics_label.config(text="\n".join(lines))
+            self.last_analytics_update = now
+
+        except Exception as error:
+            self.analytics_label.config(
+                text=f"Историческая аналитика временно недоступна: {error}"
+            )
+            self.last_analytics_update = now
 
     def create_metric(self, parent, name, style_name):
 
@@ -589,12 +777,18 @@ class LiveMonitor:
 
         now = time.monotonic()
 
-        self.raw_cpu = psutil.cpu_percent(interval=None)
-
-        memory = psutil.virtual_memory()
-
-        self.raw_ram = memory.percent
-        self.available_ram = memory.available / (1024 ** 3)
+        try:
+            self.raw_cpu = psutil.cpu_percent(interval=None)
+            memory = psutil.virtual_memory()
+            self.raw_ram = memory.percent
+            self.available_ram = memory.available / (1024 ** 3)
+        except Exception as error:
+            self.add_event(
+                "metrics_collection_error",
+                f"Не удалось получить системные показатели: {error}",
+            )
+            self.root.after(METRICS_INTERVAL, self.update_metrics)
+            return
 
         self.cpu_history.append(self.raw_cpu)
         self.ram_history.append(self.raw_ram)
@@ -605,33 +799,47 @@ class LiveMonitor:
 
         # Анализ трендов
 
-        self.trend_analyzer.add_sample(
-            timestamp=now,
-            cpu=self.raw_cpu,
-            ram=self.raw_ram,
-        )
-
-        self.trend_diagnoses = (
-            self.trend_analyzer.analyze()
-        )
+        try:
+            self.trend_analyzer.add_sample(
+                timestamp=now,
+                cpu=self.raw_cpu,
+                ram=self.raw_ram,
+            )
+            self.trend_diagnoses = self.trend_analyzer.analyze()
+        except Exception as error:
+            self.trend_diagnoses = []
+            self.add_event(
+                "trend_analysis_error",
+                f"Не удалось обновить анализ тенденций: {error}",
+            )
 
         # Анализ взаимосвязей
-
-        self.correlation_analyzer.add_sample(
-            timestamp=now,
-            cpu=self.raw_cpu,
-            ram=self.raw_ram,
-            available_ram=self.available_ram,
-        )
-
-        self.correlation_diagnoses = (
-            self.correlation_analyzer.analyze()
-        )
+        try:
+            self.correlation_analyzer.add_sample(
+                timestamp=now,
+                cpu=self.raw_cpu,
+                ram=self.raw_ram,
+                available_ram=self.available_ram,
+            )
+            self.correlation_diagnoses = self.correlation_analyzer.analyze()
+        except Exception as error:
+            self.correlation_diagnoses = []
+            self.add_event(
+                "correlation_analysis_error",
+                f"Не удалось обновить анализ взаимосвязей: {error}",
+            )
 
         # События и диагностика
-
         self.analyze_events(now)
-        self.run_diagnostics(now)
+        try:
+            self.run_diagnostics(now)
+        except Exception as error:
+            self.diagnoses = []
+            self.diagnostic_status = "collecting"
+            self.add_event(
+                "diagnostic_engine_error",
+                f"Ошибка диагностического ядра: {error}",
+            )
 
         # Сохранение истории
 
@@ -703,11 +911,15 @@ class LiveMonitor:
             return
 
         try:
-            self.disk = psutil.disk_usage("C:\\")
+            self.disk = psutil.disk_usage(self.system_drive)
             self.last_disk_update = time.monotonic()
 
-        except (OSError, PermissionError):
-            pass
+        except (OSError, PermissionError, psutil.Error) as error:
+            self.disk = None
+            self.add_event(
+                "disk_monitor_error",
+                f"Не удалось прочитать системный диск {self.system_drive}: {error}",
+            )
 
         self.root.after(
             DISK_INTERVAL,
@@ -727,6 +939,14 @@ class LiveMonitor:
             now - self.last_history_update
             < HISTORY_INTERVAL / 1000
         ):
+            return
+
+        if self.disk is None:
+            self.last_history_update = now
+            self.add_event(
+                "history_disk_unavailable",
+                "История не сохранена: системный диск пока недоступен.",
+            )
             return
 
         info = {
@@ -755,7 +975,9 @@ class LiveMonitor:
 
             self.last_history_update = now
 
-        except (ValueError, OSError, Exception) as error:
+        except Exception as error:
+            # Avoid retrying SQLite writes on every metrics tick after a persistent error.
+            self.last_history_update = now
             self.add_event(
                 "history_save_error",
                 f"Не удалось сохранить историю: {error}",
@@ -854,10 +1076,9 @@ class LiveMonitor:
             (),
         )
 
-        if len(samples) < DIAGNOSTIC_WARMUP_SAMPLES:
-            return False
-
         try:
+            if len(samples) < DIAGNOSTIC_WARMUP_SAMPLES:
+                return False
             duration = (
                 float(samples[-1]["time"])
                 - float(samples[0]["time"])
@@ -874,6 +1095,13 @@ class LiveMonitor:
 
         by_cpu, by_ram = self.get_fresh_process_data(now)
 
+        disk = getattr(self, "disk", None)
+        disk_free_gb = (
+            disk.free / (1024 ** 3)
+            if disk is not None and getattr(disk, "free", None) is not None
+            else None
+        )
+
         base_diagnoses = analyze_system(
             cpu=self.raw_cpu,
             ram=self.raw_ram,
@@ -888,6 +1116,11 @@ class LiveMonitor:
                 "ram_pressure_streak",
                 0,
             ),
+            disk_used_percent=(
+                getattr(disk, "percent", None) if disk is not None else None
+            ),
+            disk_free_gb=disk_free_gb,
+            disk_limit=self.limits.get("disk", 90),
         )
 
         # Не объявляем систему здоровой по одному корректному
@@ -980,6 +1213,14 @@ class LiveMonitor:
         for diagnosis in self.diagnoses:
 
             level = diagnosis.get("level", "info")
+            presentation = adapt_explanation(
+                diagnosis,
+                self.explanation_style,
+            )
+            guidance = build_recommendation_guidance(
+                diagnosis,
+                self.device_profile,
+            )
 
             if level == "critical":
                 symbol = "‼"
@@ -988,59 +1229,70 @@ class LiveMonitor:
             else:
                 symbol = "✓"
 
-            output.append(
-                f"{symbol} {diagnosis.get('title', 'Диагностический сигнал')}"
-            )
+            title = diagnosis.get("title", "Диагностический сигнал")
+            prefix = presentation.get("style_prefix", "")
+            output.append(f"{symbol} {prefix} {title}".strip())
 
             output.append(
                 f"Приоритет: "
                 f"{priority_names.get(diagnosis.get('priority'), 'Средний')} "
-                f"| Уверенность: "
+                f"| {presentation['certainty_label']}: "
                 f"{confidence_names.get(diagnosis.get('confidence'), 'Средняя')}"
             )
 
-            sources = diagnosis.get("sources", [])
+            confidence_reason = self.format_diagnostic_value(
+                diagnosis.get("confidence_reason")
+                or diagnosis.get("confidence_reasons")
+            )
+            if confidence_reason:
+                output.append(f"Основание оценки: {confidence_reason}")
 
+            sources = diagnosis.get("sources", [])
             if sources:
-                output.append(
-                    "Источники: " + ", ".join(map(str, sources))
-                )
+                output.append("Источники: " + ", ".join(map(str, sources)))
 
             explanation = self.format_diagnostic_value(
                 diagnosis.get("explanation")
             )
-
             if explanation:
                 output.append("")
-                output.append(f"Что происходит: {explanation}")
+                output.append(f"{presentation['title_label']}: {explanation}")
+
+            output.append("")
+            output.append(
+                f"{presentation['context_label']}: {guidance['context']}"
+            )
 
             evidence = self.format_diagnostic_value(
                 diagnosis.get("evidence")
             )
-
             if evidence:
                 output.append("")
-                output.append(f"Данные: {evidence}")
+                output.append(f"Измерения: {evidence}")
 
             possible_cause = self.format_diagnostic_value(
                 diagnosis.get("possible_cause")
             )
-
             if possible_cause:
                 output.append("")
-                output.append(
-                    f"Возможная причина: {possible_cause}"
-                )
+                output.append(f"Возможная причина: {possible_cause}")
 
             actions = diagnosis.get("actions", [])
-
             if actions:
                 output.append("")
-                output.append("Что можно сделать:")
-
+                output.append(f"{presentation['action_label']}:")
                 for action in actions:
                     output.append(f"  • {action}")
 
+            output.append("")
+            output.append(
+                f"{presentation['expected_label']}: "
+                f"{guidance['expected_result']}"
+            )
+            output.append(
+                f"{presentation['verify_label']}: "
+                f"{guidance['verification']}"
+            )
             output.append("")
             output.append("-" * 45)
             output.append("")
@@ -1091,14 +1343,23 @@ class LiveMonitor:
 
         self.ram_label[1]["value"] = self.display_ram
 
-        self.disk_label.config(
-            text=(
-                f"Свободная RAM: {self.available_ram:.2f} ГиБ\n"
-                f"Свободно на диске C: "
+        if self.disk is None:
+            disk_text = (
+                f"Системный диск {self.system_drive}: "
+                "данные временно недоступны"
+            )
+        else:
+            disk_text = (
+                f"Свободно на диске {self.system_drive}: "
                 f"{self.disk.free / (1024 ** 3):.2f} ГиБ\n"
                 f"Занято на диске: {self.disk.percent:.1f}%"
             )
+
+        self.disk_label.config(
+            text=f"Свободная RAM: {self.available_ram:.2f} ГиБ\n{disk_text}"
         )
+
+        self.refresh_historical_analytics()
 
         ram_text = "\n".join(
             f"{item['name'][:22]:22} "

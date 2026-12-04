@@ -1,9 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
+
+SPEC_DIR = os.path.abspath(SPECPATH)
+PROJECT_ROOT = os.path.dirname(SPEC_DIR)
+ENTRY_SCRIPT = os.path.join(SPEC_DIR, "main.py")
 
 a = Analysis(
-    ['main.py'],
-    pathex=[],
+    [ENTRY_SCRIPT],
+    pathex=[PROJECT_ROOT],
     binaries=[],
     datas=[],
     hiddenimports=[],
@@ -22,7 +27,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='PC Assistant',
+    name="PC Assistant",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

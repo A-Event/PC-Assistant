@@ -1,5 +1,6 @@
 
 import math
+import shutil
 import sqlite3
 
 from contextlib import closing
@@ -7,10 +8,18 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
+from pc_assistant.app_paths import get_database_path
 
-DATABASE_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "pc_assistant.db"
+
+DEFAULT_DATABASE_PATH = get_database_path()
+DATABASE_PATH = DEFAULT_DATABASE_PATH
+# The original path was one directory above the package. Also check the
+# package directory because some older copies stored the database there.
+LEGACY_DATABASE_PATH = (
+    Path(__file__).resolve().parent.parent / "pc_assistant.db"
+)
+ALTERNATE_LEGACY_DATABASE_PATH = (
+    Path(__file__).resolve().parent / "pc_assistant.db"
 )
 
 MIN_TREND_SAMPLES = 5
@@ -87,8 +96,30 @@ def _validate_info(info):
     }
 
 
+def _prepare_database_path():
+    """Create the user-data directory and migrate the old project-local DB once."""
+    path = Path(DATABASE_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Tests replace DATABASE_PATH; only production uses the legacy migration.
+    if path == DEFAULT_DATABASE_PATH and not path.exists():
+        legacy_candidates = (
+            LEGACY_DATABASE_PATH,
+            ALTERNATE_LEGACY_DATABASE_PATH,
+        )
+        for legacy_path in legacy_candidates:
+            if not legacy_path.exists() or legacy_path == path:
+                continue
+            try:
+                shutil.copy2(legacy_path, path)
+                break
+            except OSError:
+                continue
+
+
 def initialize_database():
     """Создаёт таблицы истории, если их ещё нет."""
+    _prepare_database_path()
     with closing(_connect()) as connection:
         with connection:
             connection.execute("""
