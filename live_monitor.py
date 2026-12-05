@@ -127,7 +127,7 @@ class LiveMonitor:
         self._viewport_height = 0
         self._last_content_size = None
         self._wheel_delta_remainder = 0.0
-        self._pending_scroll_offset = None
+        self._pending_scroll_delta = 0.0
         self._scroll_update_job = None
 
         self.main_frame.bind(
@@ -293,18 +293,17 @@ class LiveMonitor:
             self.main_frame.winfo_height(),
         )
         self._viewport_height = max(0, self.viewport.winfo_height())
-        target = getattr(self, "_pending_scroll_offset", None)
-        if target is None:
-            target = self._scroll_offset
-        self._apply_scroll_offset(target)
+        # A geometry refresh must not consume or replay queued wheel input.
+        # The pending movement is applied later against the current offset.
+        self._apply_scroll_offset(self._scroll_offset)
 
     def _flush_pending_scroll(self):
         """Apply the latest wheel position once per scheduled render interval."""
         self._scroll_update_job = None
-        target = getattr(self, "_pending_scroll_offset", None)
-        self._pending_scroll_offset = None
-        if target is not None:
-            self._apply_scroll_offset(target)
+        delta = getattr(self, "_pending_scroll_delta", 0.0)
+        self._pending_scroll_delta = 0.0
+        if delta:
+            self._apply_scroll_offset(self._scroll_offset + delta)
 
     def _commit_pending_scroll(self):
         """Finish a queued wheel movement before another scroll control acts."""
@@ -392,17 +391,11 @@ class LiveMonitor:
         steps = int(self._wheel_delta_remainder / 120)
         if steps:
             self._wheel_delta_remainder -= steps * 120
-            base_offset = getattr(self, "_pending_scroll_offset", None)
-            if base_offset is None:
-                base_offset = self._scroll_offset
-
-            maximum = max(
-                0.0,
-                float(self._content_height - self._viewport_height),
-            )
-            self._pending_scroll_offset = min(
-                max(base_offset - steps * 48, 0.0),
-                maximum,
+            # Keep queued input as a relative delta, not an absolute
+            # position that can become stale after a geometry refresh.
+            self._pending_scroll_delta = (
+                getattr(self, "_pending_scroll_delta", 0.0)
+                - steps * 48.0
             )
 
             # Coalesce bursts of wheel events into at most one frame move
@@ -1985,7 +1978,8 @@ class LiveMonitor:
 
         self._scroll_region_job = None
         self._scroll_update_job = None
-        self._pending_scroll_offset = None
+        self._pending_scroll_delta = 0.0
+        self._wheel_delta_remainder = 0.0
 
         self.process_monitor.reset()
         self.diagnostic_engine.reset()
