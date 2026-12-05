@@ -9,9 +9,17 @@ diagnostic engine.
 - Only active Stage 1 warning and critical findings trigger recommendations.
 - Fresh process snapshots can add a specific observation about a process that
   contributes to CPU or RAM usage.
-- Stage 2 recurring system patterns and Stage 3 personal-baseline comparisons
-  add context only when freshness and confidence are sufficient.
+- Stage 2 context is accepted only while its newest saved observation is
+  within ten minutes of the current time. Offline history remains available to
+  the Stage 2 panel but is not presented as current context for new advice.
+- Stage 2 process recurrence is used only when historical process identity
+  matches the current process by name, PID, and start time, and has enough
+  samples and recorded-snapshot coverage.
+- Stage 3 personal-baseline comparisons add context only when the source
+  explicitly marks history as fresh and the metric comparison has medium or
+  high confidence.
 - Ranking considers the original diagnostic level, priority, and confidence.
+  Fresh context can improve ordering modestly, but cannot override severity.
 - Each item explains what to do, why it is relevant, the possible outcome, and
   how to verify it.
 - Unknown findings receive a conservative generic recommendation.
