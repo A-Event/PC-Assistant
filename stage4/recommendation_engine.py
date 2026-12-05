@@ -126,11 +126,14 @@ def _issue_id(diagnosis):
     value = diagnosis.get("issue_id")
     if isinstance(value, str) and value.strip():
         return value.strip()
+    category = diagnosis.get("category")
+    if not isinstance(category, str):
+        return "unknown_issue"
     return {
         "cpu": "cpu_pressure",
         "ram": "ram_pressure",
         "disk": "disk_space_pressure",
-    }.get(diagnosis.get("category"), "unknown_issue")
+    }.get(category, "unknown_issue")
 
 
 def _normalize_instances(raw_instances):
