@@ -79,5 +79,38 @@ class RecommendationPresentationTests(unittest.TestCase):
         self.assertTrue(numbered_lines[0].startswith("1. "))
         self.assertTrue(numbered_lines[1].startswith("2. "))
 
+    def test_feedback_summary_describes_counts_without_claiming_causation(self):
+        text = format_feedback_summary({
+            "period_days": 90,
+            "total_responses": 5,
+            "helpfulness": {
+                "helpful": 3,
+                "not_helpful": 1,
+                "unsure": 1,
+                "unanswered": 0,
+            },
+            "outcomes": {
+                "improved": 2,
+                "unchanged": 1,
+                "worsened": 0,
+                "not_checked": 2,
+                "unanswered": 0,
+            },
+        })
+        self.assertIn("Оценки за 90 дней: 5.", text)
+        self.assertIn("полезно: 3", text)
+        self.assertIn("без изменений: 1", text)
+        self.assertNotIn("вызвало улучшение", text.lower())
+
+    def test_feedback_summary_handles_empty_and_invalid_data(self):
+        empty = format_feedback_summary({
+            "period_days": 90,
+            "total_responses": 0,
+        })
+        invalid = format_feedback_summary(None)
+        self.assertIn("оценок пока нет", empty)
+        self.assertIn("недоступна", invalid)
+
+
 if __name__ == "__main__":
     unittest.main()

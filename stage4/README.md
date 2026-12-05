@@ -46,9 +46,10 @@ diagnostic engine.
   or send telemetry.
 - A single feedback token identifies one displayed recommendation instance, so
   changing an answer updates that record rather than creating duplicate votes.
-- Feedback summaries are descriptive only. User ratings and reported outcomes
+- A compact 90-day summary shows the number of ratings and reported outcomes.
+  Feedback summaries are descriptive only. User ratings and reported outcomes
   do not change diagnostic severity, confidence, recommendation ranking, or
-  automatically establish that an action caused a system change.
+  establish that an action caused a system change.
 - Stored feedback is bounded to the most recent 2,000 records.
 
 ## Safety and trust boundaries

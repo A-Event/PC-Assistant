@@ -37,7 +37,10 @@ from pc_assistant.stage3.context_tracker import LoadContextTracker
 from pc_assistant.stage3.history_integration import analyze_saved_device_context
 from pc_assistant.stage3.presentation import format_device_context_summary
 from pc_assistant.stage4.recommendation_engine import build_recommendations
-from pc_assistant.stage4.presentation import format_recommendations
+from pc_assistant.stage4.presentation import (
+    format_feedback_summary,
+    format_recommendations,
+)
 from pc_assistant.stage4.feedback_store import RecommendationFeedbackStore
 
 
@@ -158,6 +161,7 @@ class LiveMonitor:
 
         # User feedback is optional, local-only, and isolated from diagnosis.
         self.stage4_feedback_store = RecommendationFeedbackStore()
+        self.stage4_feedback_summary = None
         self._stage4_feedback_storage_ready = False
         self._stage4_feedback_tokens = {}
         self._stage4_feedback_values = {}
@@ -166,6 +170,9 @@ class LiveMonitor:
         self.stage4_recommendation_result = None
         try:
             self.stage4_feedback_store.initialize()
+            self.stage4_feedback_summary = (
+                self.stage4_feedback_store.get_feedback_summary()
+            )
             self._stage4_feedback_storage_ready = True
         except (OSError, sqlite3.Error):
             # A feedback-storage failure must never interrupt monitoring.
@@ -1833,6 +1840,13 @@ class LiveMonitor:
                 )[field] = choice
                 self._stage4_feedback_status[feedback_id] = "saved"
                 self._stage4_feedback_storage_ready = True
+                try:
+                    self.stage4_feedback_summary = (
+                        store.get_feedback_summary()
+                    )
+                except (OSError, sqlite3.Error):
+                    # The rating is saved even if the optional summary refresh fails.
+                    pass
 
         self._stage4_feedback_signature = None
         self.render_stage4_feedback_controls(
@@ -1917,6 +1931,18 @@ class LiveMonitor:
                 anchor="w",
                 wraplength=800,
             ).pack(fill="x", pady=(2, 4))
+            tk.Label(
+                frame,
+                text=format_feedback_summary(
+                    getattr(self, "stage4_feedback_summary", None)
+                ),
+                font=("Segoe UI", 7),
+                fg="#8290a5",
+                bg="#222938",
+                justify="left",
+                anchor="w",
+                wraplength=800,
+            ).pack(fill="x", pady=(2, 2))
             self._stage4_feedback_signature = signature
             return
 
@@ -2060,7 +2086,8 @@ class LiveMonitor:
             frame,
             text=(
                 "Ответы хранятся локально и пока не меняют диагнозы, "
-                "уверенность или порядок рекомендаций."
+                "уверенность или порядок рекомендаций. Отметка результата "
+                "сама по себе не доказывает, что изменение вызвано советом."
             ),
             font=("Segoe UI", 7),
             fg="#8290a5",
@@ -2069,6 +2096,19 @@ class LiveMonitor:
             anchor="w",
             wraplength=800,
         ).pack(fill="x", pady=(4, 2))
+
+        tk.Label(
+            frame,
+            text=format_feedback_summary(
+                getattr(self, "stage4_feedback_summary", None)
+            ),
+            font=("Segoe UI", 7),
+            fg="#8290a5",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+            wraplength=800,
+        ).pack(fill="x", pady=(2, 2))
 
         self._stage4_feedback_signature = signature
 

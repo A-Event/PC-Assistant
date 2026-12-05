@@ -15,6 +15,48 @@ CONFIDENCE_LABELS = {
     "low": "Низкая",
 }
 
+def format_feedback_summary(summary):
+    """Describe saved user feedback without suggesting causal conclusions."""
+    if not isinstance(summary, dict):
+        return "Сводка локальных оценок пока недоступна."
+
+    try:
+        days = int(summary.get("period_days", 90))
+        total = int(summary.get("total_responses", 0))
+    except (TypeError, ValueError, OverflowError):
+        return "Сводка локальных оценок пока недоступна."
+
+    if days < 1 or total < 0:
+        return "Сводка локальных оценок пока недоступна."
+    if total == 0:
+        return f"За последние {days} дней оценок пока нет."
+
+    helpfulness = summary.get("helpfulness", {})
+    outcomes = summary.get("outcomes", {})
+    if not isinstance(helpfulness, dict) or not isinstance(outcomes, dict):
+        return "Сводка локальных оценок пока недоступна."
+
+    def count(source, key):
+        value = source.get(key, 0)
+        if isinstance(value, bool):
+            return 0
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        return max(0, number)
+
+    return (
+        f"Оценки за {days} дней: {total}. "
+        f"Полезность — полезно: {count(helpfulness, 'helpful')}, "
+        f"не помогло: {count(helpfulness, 'not_helpful')}, "
+        f"не уверен: {count(helpfulness, 'unsure')}. "
+        f"Результат — лучше: {count(outcomes, 'improved')}, "
+        f"без изменений: {count(outcomes, 'unchanged')}, "
+        f"хуже: {count(outcomes, 'worsened')}, "
+        f"не проверял: {count(outcomes, 'not_checked')}."
+    )
+
 
 def format_recommendations(result):
     """Render ranked advice without implying that actions are executed."""
