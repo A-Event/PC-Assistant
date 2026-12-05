@@ -33,6 +33,23 @@ diagnostic engine.
 - Unknown findings receive a conservative generic recommendation.
 - The UI displays a bounded list to avoid overwhelming users.
 
+## Local feedback loop
+
+- Users can separately rate whether an individual recommendation was helpful
+  and optionally record the observed result: improved, unchanged, worsened, or
+  not checked.
+- Feedback is written only after an explicit user action to the existing local
+  SQLite database in the PC Assistant user-data directory.
+- Feedback records contain recommendation identifiers and selected choices
+  only. They do not store process names, system measurements, free-form text,
+  or send telemetry.
+- A single feedback token identifies one displayed recommendation instance, so
+  changing an answer updates that record rather than creating duplicate votes.
+- Feedback summaries are descriptive only. User ratings and reported outcomes
+  do not change diagnostic severity, confidence, recommendation ranking, or
+  automatically establish that an action caused a system change.
+- Stored feedback is bounded to the most recent 2,000 records.
+
 ## Safety and trust boundaries
 
 - No process is terminated, no setting is changed, and no cleanup is performed.
@@ -50,5 +67,5 @@ diagnostic engine.
 1. Validate usefulness and clarity on real Windows sessions.
 2. Connect additional historical process patterns only where coverage and
    confidence are sufficient.
-3. Add a user feedback loop for usefulness and observed results.
+3. Validate the local feedback loop and its interface on real Windows sessions.
 4. Tune ranking without changing diagnostic severity or confidence.
