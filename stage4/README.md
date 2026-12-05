@@ -35,9 +35,10 @@ diagnostic engine.
 
 ## Local feedback loop
 
-- Users can separately rate whether an individual recommendation was helpful
-  and optionally record the observed result: improved, unchanged, worsened, or
-  not checked.
+- The live monitor provides optional per-recommendation controls to rate
+  helpfulness and separately record the observed result: improved, unchanged,
+  worsened, or not checked. Either answer can be changed later while the same
+  recommendation remains visible.
 - Feedback is written only after an explicit user action to the existing local
   SQLite database in the PC Assistant user-data directory.
 - Feedback records contain recommendation identifiers and selected choices

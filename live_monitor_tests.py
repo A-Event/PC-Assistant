@@ -1198,5 +1198,77 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         text = monitor.render_stage4_recommendations()
         self.assertIn("нет активных диагностических предупреждений", text.lower())
 
+
+    def test_stage4_feedback_saves_only_the_explicit_user_choice(self):
+        class FakeStore:
+            def __init__(self):
+                self.calls = []
+
+            def record_feedback(self, **kwargs):
+                self.calls.append(kwargs)
+
+        monitor = self.make_monitor()
+        store = FakeStore()
+        monitor.stage4_feedback_store = store
+        monitor._stage4_feedback_values = {}
+        monitor._stage4_feedback_status = {}
+        monitor._stage4_feedback_signature = "old"
+        monitor.stage4_recommendation_result = {"status": "available"}
+        monitor._stage4_feedback_storage_ready = False
+        monitor.render_stage4_feedback_controls = lambda result: None
+
+        monitor.save_stage4_feedback(
+            "12345678-1234-4234-8234-123456789abc",
+            "cpu_pressure:review_cpu_processes",
+            "cpu_pressure",
+            "helpfulness",
+            "helpful",
+        )
+
+        self.assertEqual(len(store.calls), 1)
+        self.assertEqual(store.calls[0]["helpfulness"], "helpful")
+        self.assertNotIn("process_name", store.calls[0])
+        self.assertEqual(
+            monitor._stage4_feedback_values[
+                "12345678-1234-4234-8234-123456789abc"
+            ]["helpfulness"],
+            "helpful",
+        )
+        self.assertEqual(monitor._stage4_feedback_status[
+            "12345678-1234-4234-8234-123456789abc"
+        ], "saved")
+
+    def test_stage4_feedback_storage_failure_does_not_break_monitor(self):
+        class FailingStore:
+            def record_feedback(self, **kwargs):
+                raise OSError("feedback database unavailable")
+
+        monitor = self.make_monitor()
+        monitor.stage4_feedback_store = FailingStore()
+        monitor._stage4_feedback_values = {}
+        monitor._stage4_feedback_status = {}
+        monitor._stage4_feedback_signature = "old"
+        monitor.stage4_recommendation_result = {"status": "available"}
+        monitor.render_stage4_feedback_controls = lambda result: None
+
+        monitor.save_stage4_feedback(
+            "22345678-1234-4234-8234-123456789abc",
+            "ram_pressure:review_ram_processes",
+            "ram_pressure",
+            "outcome",
+            "unchanged",
+        )
+
+        self.assertEqual(
+            monitor._stage4_feedback_status[
+                "22345678-1234-4234-8234-123456789abc"
+            ],
+            "error",
+        )
+        self.assertNotIn(
+            "22345678-1234-4234-8234-123456789abc",
+            monitor._stage4_feedback_values,
+        )
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -3,8 +3,10 @@ import tkinter as tk
 from tkinter import ttk
 import math
 import queue
+import sqlite3
 import threading
 import time
+import uuid
 import psutil
 
 from datetime import datetime
@@ -36,6 +38,7 @@ from pc_assistant.stage3.history_integration import analyze_saved_device_context
 from pc_assistant.stage3.presentation import format_device_context_summary
 from pc_assistant.stage4.recommendation_engine import build_recommendations
 from pc_assistant.stage4.presentation import format_recommendations
+from pc_assistant.stage4.feedback_store import RecommendationFeedbackStore
 
 
 # =====================================
@@ -152,6 +155,21 @@ class LiveMonitor:
         # =====================================
 
         self.running = True
+
+        # User feedback is optional, local-only, and isolated from diagnosis.
+        self.stage4_feedback_store = RecommendationFeedbackStore()
+        self._stage4_feedback_storage_ready = False
+        self._stage4_feedback_tokens = {}
+        self._stage4_feedback_values = {}
+        self._stage4_feedback_status = {}
+        self._stage4_feedback_signature = None
+        self.stage4_recommendation_result = None
+        try:
+            self.stage4_feedback_store.initialize()
+            self._stage4_feedback_storage_ready = True
+        except (OSError, sqlite3.Error):
+            # A feedback-storage failure must never interrupt monitoring.
+            pass
 
         self.start_time = time.monotonic()
 
@@ -707,6 +725,13 @@ class LiveMonitor:
         )
         self.stage4_recommendation_label.pack(fill="x", pady=(5, 0))
 
+        self.stage4_feedback_frame = tk.Frame(
+            stage4_frame,
+            bg="#222938",
+            padx=0,
+            pady=3,
+        )
+        self.stage4_feedback_frame.pack(fill="x", pady=(8, 0))
 
         # Процессы
 
@@ -1755,9 +1780,9 @@ class LiveMonitor:
 
         return str(value) if value else ""
 
-    def render_stage4_recommendations(self):
-        """Use fresh live data plus cached Stage 2/3 analysis results."""
-        result = build_recommendations(
+    def build_stage4_recommendation_result(self):
+        """Build recommendations from current Stage 1 and fresh Stage 2/3 data."""
+        return build_recommendations(
             diagnoses=getattr(self, "diagnoses", []),
             process_snapshot=getattr(self, "process_snapshot", {}),
             device_profile=getattr(self, "device_profile", {}),
@@ -1769,7 +1794,283 @@ class LiveMonitor:
             process_max_age_seconds=PROCESS_DATA_MAX_AGE,
             max_items=5,
         )
+
+    def render_stage4_recommendations(self):
+        """Format the latest Stage 4 result without changing diagnostic facts."""
+        result = self.build_stage4_recommendation_result()
+        self.stage4_recommendation_result = result
         return format_recommendations(result)
+
+    def save_stage4_feedback(
+        self,
+        feedback_id,
+        recommendation_id,
+        issue_id,
+        field,
+        choice,
+    ):
+        """Save one explicit user choice; never feed it into live diagnosis."""
+        if field not in ("helpfulness", "outcome"):
+            return
+
+        store = getattr(self, "stage4_feedback_store", None)
+        if store is None:
+            self._stage4_feedback_status[feedback_id] = "error"
+        else:
+            values = {field: choice}
+            try:
+                store.record_feedback(
+                    recommendation_id=recommendation_id,
+                    issue_id=issue_id,
+                    feedback_id=feedback_id,
+                    **values,
+                )
+            except (OSError, sqlite3.Error, ValueError):
+                self._stage4_feedback_status[feedback_id] = "error"
+            else:
+                self._stage4_feedback_values.setdefault(
+                    feedback_id, {}
+                )[field] = choice
+                self._stage4_feedback_status[feedback_id] = "saved"
+                self._stage4_feedback_storage_ready = True
+
+        self._stage4_feedback_signature = None
+        self.render_stage4_feedback_controls(
+            getattr(self, "stage4_recommendation_result", None)
+        )
+
+    def render_stage4_feedback_controls(self, result):
+        """Render optional local ratings for the recommendations currently shown."""
+        frame = getattr(self, "stage4_feedback_frame", None)
+        if frame is None:
+            return
+
+        items = []
+        if isinstance(result, dict) and result.get("status") == "available":
+            raw_items = result.get("items", [])
+            if isinstance(raw_items, (list, tuple)):
+                for item in raw_items:
+                    if not isinstance(item, dict):
+                        continue
+                    recommendation_id = item.get("recommendation_id")
+                    issue_id = item.get("issue_id")
+                    title = item.get("title")
+                    if not all(
+                        isinstance(value, str) and value.strip()
+                        for value in (recommendation_id, issue_id, title)
+                    ):
+                        continue
+                    items.append((
+                        (recommendation_id, title),
+                        recommendation_id,
+                        issue_id,
+                        title,
+                    ))
+
+        active_keys = {item[0] for item in items}
+        for old_key in list(self._stage4_feedback_tokens):
+            if old_key not in active_keys:
+                feedback_id = self._stage4_feedback_tokens.pop(old_key)
+                self._stage4_feedback_values.pop(feedback_id, None)
+                self._stage4_feedback_status.pop(feedback_id, None)
+
+        rendered_items = []
+        for key, recommendation_id, issue_id, title in items:
+            feedback_id = self._stage4_feedback_tokens.setdefault(
+                key, str(uuid.uuid4())
+            )
+            values = self._stage4_feedback_values.get(feedback_id, {})
+            rendered_items.append((
+                key,
+                feedback_id,
+                recommendation_id,
+                issue_id,
+                title,
+                values.get("helpfulness"),
+                values.get("outcome"),
+                self._stage4_feedback_status.get(feedback_id),
+            ))
+
+        signature = (
+            self._stage4_feedback_storage_ready,
+            tuple(rendered_items),
+        )
+        if signature == self._stage4_feedback_signature:
+            return
+
+        for child in frame.winfo_children():
+            child.destroy()
+
+        if not rendered_items:
+            message = (
+                "Оценка появится вместе с рекомендациями."
+                if result and result.get("status") != "available"
+                else "Оценка необязательна. Она помогает улучшать качество советов."
+            )
+            tk.Label(
+                frame,
+                text=message,
+                font=("Segoe UI", 8),
+                fg="#94a3b8",
+                bg="#222938",
+                justify="left",
+                anchor="w",
+                wraplength=800,
+            ).pack(fill="x", pady=(2, 4))
+            self._stage4_feedback_signature = signature
+            return
+
+        tk.Label(
+            frame,
+            text=(
+                "Оценка необязательна. Выберите, был ли совет полезен, "
+                "и при желании отметьте результат после проверки."
+            ),
+            font=("Segoe UI", 8),
+            fg="#94a3b8",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+            wraplength=800,
+        ).pack(fill="x", pady=(2, 6))
+
+        helpfulness_options = (
+            ("helpful", "Полезно"),
+            ("not_helpful", "Не помогло"),
+            ("unsure", "Не уверен"),
+        )
+        outcome_options = (
+            ("improved", "Лучше"),
+            ("unchanged", "Без изменений"),
+            ("worsened", "Хуже"),
+            ("not_checked", "Не проверял"),
+        )
+
+        for (
+            key,
+            feedback_id,
+            recommendation_id,
+            issue_id,
+            title,
+            selected_helpfulness,
+            selected_outcome,
+            status,
+        ) in rendered_items:
+            card = tk.Frame(
+                frame,
+                bg="#1c2330",
+                padx=8,
+                pady=6,
+            )
+            card.pack(fill="x", pady=3)
+
+            tk.Label(
+                card,
+                text=f"Оценка совета: {title[:110]}",
+                font=("Segoe UI", 8, "bold"),
+                fg="#cbd5e1",
+                bg="#1c2330",
+                justify="left",
+                anchor="w",
+                wraplength=780,
+            ).pack(fill="x", pady=(0, 3))
+
+            helpful_row = tk.Frame(card, bg="#1c2330")
+            helpful_row.pack(fill="x", pady=1)
+            tk.Label(
+                helpful_row,
+                text="Полезность:",
+                font=("Segoe UI", 8),
+                fg="#94a3b8",
+                bg="#1c2330",
+            ).pack(side="left", padx=(0, 6))
+
+            for value, label in helpfulness_options:
+                selected = value == selected_helpfulness
+                tk.Button(
+                    helpful_row,
+                    text=label,
+                    command=lambda token=feedback_id, rec=recommendation_id,
+                    issue=issue_id, answer=value: self.save_stage4_feedback(
+                        token, rec, issue, "helpfulness", answer
+                    ),
+                    font=("Segoe UI", 8),
+                    relief="flat",
+                    borderwidth=0,
+                    padx=8,
+                    pady=3,
+                    bg="#315b4a" if selected else "#303b4f",
+                    fg="#f8fafc",
+                    activebackground="#46566f",
+                    activeforeground="#ffffff",
+                    cursor="hand2",
+                ).pack(side="left", padx=2)
+
+            outcome_row = tk.Frame(card, bg="#1c2330")
+            outcome_row.pack(fill="x", pady=1)
+            tk.Label(
+                outcome_row,
+                text="Результат:",
+                font=("Segoe UI", 8),
+                fg="#94a3b8",
+                bg="#1c2330",
+            ).pack(side="left", padx=(0, 6))
+
+            for value, label in outcome_options:
+                selected = value == selected_outcome
+                tk.Button(
+                    outcome_row,
+                    text=label,
+                    command=lambda token=feedback_id, rec=recommendation_id,
+                    issue=issue_id, answer=value: self.save_stage4_feedback(
+                        token, rec, issue, "outcome", answer
+                    ),
+                    font=("Segoe UI", 8),
+                    relief="flat",
+                    borderwidth=0,
+                    padx=8,
+                    pady=3,
+                    bg="#315b4a" if selected else "#303b4f",
+                    fg="#f8fafc",
+                    activebackground="#46566f",
+                    activeforeground="#ffffff",
+                    cursor="hand2",
+                ).pack(side="left", padx=2)
+
+            if status == "saved":
+                status_text = "Оценка сохранена на этом устройстве."
+            elif status == "error":
+                status_text = (
+                    "Не удалось сохранить оценку. Мониторинг продолжается; "
+                    "попробуйте ещё раз позже."
+                )
+            else:
+                status_text = "Ответы можно изменить в любое время."
+            tk.Label(
+                card,
+                text=status_text,
+                font=("Segoe UI", 7),
+                fg="#86bfa7" if status == "saved" else "#8290a5",
+                bg="#1c2330",
+                justify="left",
+                anchor="w",
+            ).pack(fill="x", pady=(3, 0))
+
+        tk.Label(
+            frame,
+            text=(
+                "Ответы хранятся локально и пока не меняют диагнозы, "
+                "уверенность или порядок рекомендаций."
+            ),
+            font=("Segoe UI", 7),
+            fg="#8290a5",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+            wraplength=800,
+        ).pack(fill="x", pady=(4, 2))
+
+        self._stage4_feedback_signature = signature
 
     def render_diagnostics(self):
 
@@ -1988,6 +2289,9 @@ class LiveMonitor:
 
         self.stage4_recommendation_label.config(
             text=self.render_stage4_recommendations()
+        )
+        self.render_stage4_feedback_controls(
+            self.stage4_recommendation_result
         )
 
         self.events_label.config(
