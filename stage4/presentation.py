@@ -6,7 +6,7 @@ def format_recommendations(result):
     if not isinstance(result,dict): return "Контекстные рекомендации временно недоступны."
     status=result.get("status")
     if status=="insufficient_data": return "РЕКОМЕНДАЦИИ ПОКА НЕ ГОТОВЫ\nНедостаточно корректных данных для обоснованных действий. PC Assistant продолжает наблюдение."
-    if status=="no_active_issues": return "СЕЙЧАС НЕТ АКТИВНЫХ РЕКОМЕНДАЦИЙ\nСерьёзных диагностических предупреждений, требующих действий, сейчас нет. Мониторинг продолжается."
+    if status=="no_active_issues": return "СЕЙЧАС НЕТ АКТИВНЫХ РЕКОМЕНДАЦИЙ\nНет активных диагностических предупреждений, требующих действий. Мониторинг продолжается."
     items=result.get("items",[])
     if not isinstance(items,(list,tuple)) or not items: return "РЕКОМЕНДАЦИИ ПОКА НЕДОСТУПНЫ\nДля текущих данных не удалось подобрать конкретные действия."
     lines=["ПОДХОДЯЩИЕ ДЕЙСТВИЯ"]
