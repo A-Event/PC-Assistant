@@ -1890,9 +1890,10 @@ class LiveMonitor:
 
         rendered_items = []
         for key, recommendation_id, issue_id, title in items:
-            feedback_id = self._stage4_feedback_tokens.setdefault(
-                key, str(uuid.uuid4())
-            )
+            feedback_id = self._stage4_feedback_tokens.get(key)
+            if feedback_id is None:
+                feedback_id = str(uuid.uuid4())
+                self._stage4_feedback_tokens[key] = feedback_id
             values = self._stage4_feedback_values.get(feedback_id, {})
             rendered_items.append((
                 key,

@@ -1,6 +1,9 @@
 import unittest
 
-from pc_assistant.stage4.presentation import format_recommendations
+from pc_assistant.stage4.presentation import (
+    format_feedback_summary,
+    format_recommendations,
+)
 
 
 class RecommendationPresentationTests(unittest.TestCase):
