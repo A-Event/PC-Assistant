@@ -444,10 +444,20 @@ def _make_item(issue_id, diagnosis, template, score, notes, order=0, context_sco
     }
 
 
-def _process_specific_items(issue_id, diagnosis, processes, score, notes, context_score=0):
+def _ram_process_threshold_mb(device_profile):
+    """Scale process-memory relevance with installed RAM, within safe bounds."""
+    profile = device_profile if isinstance(device_profile, dict) else {}
+    total_ram_gb = _number(profile.get("ram_total_gb"), minimum=0.1)
+    if total_ram_gb is None:
+        return 128.0
+    return max(128.0, min(2048.0, total_ram_gb * 1024.0 * 0.03))
+
+
+def _process_specific_items(issue_id, diagnosis, processes, score, notes, context_score=0, device_profile=None):
     result = []
     cpu = processes["by_cpu"]
     ram = processes["by_ram"]
+    memory_threshold_mb = _ram_process_threshold_mb(device_profile)
 
     if issue_id == "cpu_pressure" and cpu and cpu[0]["cpu_percent"] >= 5.0:
         item = cpu[0]
@@ -470,7 +480,7 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes, contex
         }
         result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1, context_score))
 
-    if issue_id == "ram_pressure" and ram and ram[0]["memory_mb"] >= 128.0:
+    if issue_id == "ram_pressure" and ram and ram[0]["memory_mb"] >= memory_threshold_mb:
         item = ram[0]
         name = item["name"]
         value = item["memory_mb"]
@@ -494,7 +504,7 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes, contex
         }
         result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1, context_score))
 
-    if issue_id == "ram_growth" and ram and ram[0]["memory_mb"] >= 128.0:
+    if issue_id == "ram_growth" and ram and ram[0]["memory_mb"] >= memory_threshold_mb:
         item = ram[0]
         name = item["name"]
         value = item["memory_mb"]
@@ -547,7 +557,7 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes, contex
             name = cpu_by_name[name_key]["name"]
             cpu_value = cpu_by_name[name_key]["cpu_percent"]
             ram_value = ram_by_name[name_key]["memory_mb"]
-            if cpu_value >= 5.0 or ram_value >= 128.0:
+            if cpu_value >= 5.0 or ram_value >= memory_threshold_mb:
                 template = {
                     "id": "inspect_cross_resource_process",
                     "title": f"Сопоставьте нагрузку процесса {name}",
@@ -708,6 +718,7 @@ def build_recommendations(
             ranked_score,
             context_notes,
             context_boost,
+            device_profile,
         ):
             if item["recommendation_id"] not in seen:
                 seen.add(item["recommendation_id"])

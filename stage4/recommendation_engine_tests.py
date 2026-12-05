@@ -113,6 +113,35 @@ class RecommendationEngineTests(unittest.TestCase):
             for note in item["context_notes"]
         ))
 
+    def test_ram_process_threshold_scales_with_installed_memory(self):
+        small_device = build_recommendations(
+            [self.diagnosis("ram_pressure")],
+            process_snapshot=self.snapshot(
+                ram=[{"name": "editor.exe", "memory_mb": 500.0}],
+            ),
+            now_monotonic=100.5,
+            now_utc=NOW_UTC,
+            device_profile={"ram_total_gb": 16.0},
+        )
+        large_device = build_recommendations(
+            [self.diagnosis("ram_pressure")],
+            process_snapshot=self.snapshot(
+                ram=[{"name": "editor.exe", "memory_mb": 500.0}],
+            ),
+            now_monotonic=100.5,
+            now_utc=NOW_UTC,
+            device_profile={"ram_total_gb": 64.0},
+        )
+
+        self.assertTrue(any(
+            "editor.exe" in item["title"]
+            for item in small_device["items"]
+        ))
+        self.assertFalse(any(
+            "editor.exe" in item["title"]
+            for item in large_device["items"]
+        ))
+
     def test_ram_growth_suggests_reviewing_current_process_without_claiming_cause(self):
         result = build_recommendations(
             [self.diagnosis("ram_growth")],
