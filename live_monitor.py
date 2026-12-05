@@ -1755,7 +1755,6 @@ class LiveMonitor:
 
         return str(value) if value else ""
 
-    def render_diagnostics(self):
     def render_stage4_recommendations(self):
         """Use fresh live data plus cached Stage 2/3 analysis results."""
         result = build_recommendations(
@@ -1772,6 +1771,7 @@ class LiveMonitor:
         )
         return format_recommendations(result)
 
+    def render_diagnostics(self):
 
         if not self.diagnoses:
             status = getattr(self, "diagnostic_status", "collecting")
