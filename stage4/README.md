@@ -50,7 +50,9 @@ diagnostic engine.
   Feedback summaries are descriptive only. User ratings and reported outcomes
   do not change diagnostic severity, confidence, recommendation ranking, or
   establish that an action caused a system change.
-- Stored feedback is bounded to the most recent 2,000 records.
+- Stored feedback is bounded to the most recent 2,000 records. Summary
+  aggregation excludes future-dated records, and feedback tokens are validated
+  as UUIDs before they can update an existing entry.
 
 ## Safety and trust boundaries
 

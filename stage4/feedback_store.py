@@ -36,6 +36,10 @@ def _validate_feedback_id(value):
     normalized = value.strip()
     if not FEEDBACK_ID_PATTERN.fullmatch(normalized):
         raise ValueError("Некорректный feedback_id.")
+    try:
+        uuid.UUID(normalized)
+    except (AttributeError, TypeError, ValueError):
+        raise ValueError("feedback_id должен быть корректным UUID.") from None
     return normalized
 
 
@@ -243,9 +247,13 @@ class RecommendationFeedbackStore:
 
     def get_feedback_summary(self, days=90, issue_id=None, now=None):
         """Return local aggregate counts; this summary never changes ranking."""
+        if isinstance(days, bool):
+            raise ValueError("Период должен быть целым числом дней.")
         try:
             period_days = int(days)
         except (TypeError, ValueError, OverflowError):
+            raise ValueError("Период должен быть целым числом дней.")
+        if period_days != days:
             raise ValueError("Период должен быть целым числом дней.")
         if period_days < 1 or period_days > 3650:
             raise ValueError("Период должен быть от 1 до 3650 дней.")
@@ -263,9 +271,9 @@ class RecommendationFeedbackStore:
         query = """
             SELECT recommendation_id, issue_id, helpfulness, outcome
             FROM stage4_recommendation_feedback
-            WHERE created_at >= ?
+            WHERE created_at >= ? AND created_at <= ?
         """
-        parameters = [since]
+        parameters = [since, current.isoformat(timespec="microseconds")]
         if normalized_issue is not None:
             query += " AND issue_id = ?"
             parameters.append(normalized_issue)

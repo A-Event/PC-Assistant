@@ -188,7 +188,7 @@ class RecommendationFeedbackStoreTests(unittest.TestCase):
         self.assertEqual(cpu_summary["by_recommendation"][0]["issue_id"], "cpu_pressure")
 
     def test_summary_rejects_unsafe_period_values(self):
-        for value in (0, -1, 3651, "wrong"):
+        for value in (0, -1, 3651, "wrong", True, 1.5):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     self.store.get_feedback_summary(days=value, now=NOW)
@@ -206,6 +206,27 @@ class RecommendationFeedbackStoreTests(unittest.TestCase):
         summary = store.get_feedback_summary(days=10, now=NOW + timedelta(days=1))
         self.assertEqual(summary["total_responses"], 10)
 
+
+
+    def test_summary_excludes_feedback_with_future_timestamps(self):
+        self.store.record_feedback(
+            "cpu_pressure:review_cpu",
+            "cpu_pressure",
+            helpfulness="helpful",
+            now=NOW + timedelta(days=2),
+        )
+        summary = self.store.get_feedback_summary(now=NOW)
+        self.assertEqual(summary["total_responses"], 0)
+
+    def test_feedback_id_must_be_a_real_uuid(self):
+        with self.assertRaises(ValueError):
+            self.store.record_feedback(
+                "cpu_pressure:review_cpu",
+                "cpu_pressure",
+                feedback_id="----------------",
+                helpfulness="helpful",
+                now=NOW,
+            )
 
 if __name__ == "__main__":
     unittest.main()
