@@ -7,6 +7,7 @@ free-form text, or telemetry are collected by this module.
 import re
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -80,6 +81,16 @@ class RecommendationFeedbackStore:
         connection.execute("PRAGMA busy_timeout = 3000")
         return connection
 
+    @contextmanager
+    def _managed_connection(self):
+        """Commit/rollback the transaction and always release the file handle."""
+        connection = self._connect()
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
     @staticmethod
     def _ensure_schema(connection):
         connection.execute("""
@@ -110,7 +121,7 @@ class RecommendationFeedbackStore:
 
     def initialize(self):
         """Create the feedback table without changing existing history tables."""
-        with self._connect() as connection:
+        with self._managed_connection() as connection:
             self._ensure_schema(connection)
 
     def record_feedback(
@@ -144,7 +155,7 @@ class RecommendationFeedbackStore:
             raise ValueError("Нужно указать оценку полезности или результат.")
 
         timestamp = _utc_timestamp(now)
-        with self._connect() as connection:
+        with self._managed_connection() as connection:
             self._ensure_schema(connection)
             existing = connection.execute(
                 """
@@ -218,7 +229,7 @@ class RecommendationFeedbackStore:
     def get_feedback(self, feedback_id):
         """Return one saved record, or None when it does not exist."""
         feedback_id = _validate_feedback_id(feedback_id)
-        with self._connect() as connection:
+        with self._managed_connection() as connection:
             self._ensure_schema(connection)
             row = connection.execute(
                 """
@@ -259,7 +270,7 @@ class RecommendationFeedbackStore:
             query += " AND issue_id = ?"
             parameters.append(normalized_issue)
 
-        with self._connect() as connection:
+        with self._managed_connection() as connection:
             self._ensure_schema(connection)
             rows = connection.execute(query, parameters).fetchall()
 
