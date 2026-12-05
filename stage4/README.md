@@ -7,8 +7,9 @@ diagnostic engine.
 ## First implementation
 
 - Only active Stage 1 warning and critical findings trigger recommendations.
-- Fresh process snapshots can add a specific observation about a process that
-  contributes to CPU or RAM usage.
+- Fresh process snapshots can add specific observations about current CPU and
+  RAM contributors, including exploratory checks for a process during RAM
+  growth. These observations do not claim that a process caused the trend.
 - Stage 2 system and process history are freshness-checked independently.
   Only observations from the last ten minutes can be used as current context;
   older history remains available to the Stage 2 panel.

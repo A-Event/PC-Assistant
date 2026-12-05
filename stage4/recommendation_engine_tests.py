@@ -113,6 +113,23 @@ class RecommendationEngineTests(unittest.TestCase):
             for note in item["context_notes"]
         ))
 
+    def test_ram_growth_suggests_reviewing_current_process_without_claiming_cause(self):
+        result = build_recommendations(
+            [self.diagnosis("ram_growth")],
+            process_snapshot=self.snapshot(
+                ram=[{"name": "editor.exe", "memory_mb": 720.0}],
+            ),
+            now_monotonic=100.5,
+            now_utc=NOW_UTC,
+        )
+        item = next(
+            item for item in result["items"]
+            if "editor.exe" in item["title"]
+        )
+        self.assertIn("720 МБ", item["action"])
+        self.assertIn("не показывает", item["action"])
+        self.assertIn("повторные наблюдения", item["why"] if "повторные наблюдения" in item["why"] else item["expected_result"])
+
     def test_combined_pressure_detects_process_in_both_lists(self):
         result = build_recommendations(
             [self.diagnosis("combined_resource_pressure")],

@@ -92,41 +92,6 @@ def _timestamp(value):
     return parsed.astimezone(timezone.utc)
 
 
-def _stage2_reference(historical_insights):
-    if not isinstance(historical_insights, dict):
-        return None
-
-    source = historical_insights.get("source", {})
-    system = historical_insights.get("system_patterns", {})
-    processes = historical_insights.get("process_summaries", {})
-
-    candidates = []
-    if isinstance(source, dict):
-        candidates.append(source.get("reference_timestamp"))
-    if isinstance(system, dict):
-        candidates.append(system.get("reference_timestamp"))
-    if isinstance(processes, dict):
-        candidates.append(processes.get("reference_timestamp"))
-
-    parsed = [
-        stamp for stamp in (_timestamp(value) for value in candidates)
-        if stamp is not None
-    ]
-    return max(parsed) if parsed else None
-
-
-def _stage2_is_fresh(historical_insights, now_utc=None, max_age_seconds=DEFAULT_STAGE2_MAX_AGE_SECONDS):
-    """Stage 2 results are relative to their newest saved sample, not now."""
-    reference = _stage2_reference(historical_insights)
-    current = _timestamp(now_utc) if now_utc is not None else datetime.now(timezone.utc)
-    max_age = _number(max_age_seconds, minimum=0)
-    if reference is None or current is None or max_age is None:
-        return False
-
-    age = (current - reference).total_seconds()
-    return -FUTURE_TIMESTAMP_TOLERANCE_SECONDS <= age <= max_age
-
-
 def _fresh_stage2_section(history, section_name, now_utc, max_age_seconds):
     """Return one Stage 2 section only while its own source timestamp is fresh."""
     if not isinstance(history, dict):
@@ -528,6 +493,44 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes, contex
             "verify": "Повторно проверьте доступную RAM и потребление этого процесса.",
         }
         result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1, context_score))
+
+    if issue_id == "ram_growth" and ram and ram[0]["memory_mb"] >= 128.0:
+        item = ram[0]
+        name = item["name"]
+        value = item["memory_mb"]
+        template = {
+            "id": "inspect_current_ram_growth_candidate",
+            "title": f"Проверьте текущее потребление RAM процессом {name}",
+            "action": (
+                f"В текущем снимке {name} использует {value:.0f} МБ RAM. "
+                "Это помогает выбрать процесс для проверки, но один снимок "
+                "не показывает, что именно он вызвал наблюдаемый рост памяти. "
+                "Сравнивайте тот же экземпляр процесса во времени."
+            ),
+            "why": (
+                "Текущий объём памяти — полезная отправная точка, но для вывода "
+                "о динамике нужны повторные наблюдения одного экземпляра процесса."
+            ),
+            "expected": (
+                "Сравнение нескольких измерений поможет понять, продолжает ли "
+                "потребление памяти расти или стабилизировалось."
+            ),
+            "verify": (
+                "Сопоставьте следующие измерения с историей процесса; "
+                "при наличии идентификатора учитывайте PID и время запуска."
+            ),
+        }
+        result.append(
+            _make_item(
+                issue_id,
+                diagnosis,
+                template,
+                score + 3,
+                notes,
+                -1,
+                context_score,
+            )
+        )
 
     if issue_id in ("joint_resource_growth", "combined_resource_pressure"):
         cpu_by_name = {item["name"].casefold(): item for item in cpu}
