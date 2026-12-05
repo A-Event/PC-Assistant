@@ -714,6 +714,67 @@ class RecommendationEngineTests(unittest.TestCase):
             [item["recommendation_id"] for item in reverse["items"]],
         )
 
+
+    def test_duplicate_issue_keeps_strongest_stage1_finding(self):
+        weak = self.diagnosis("cpu_pressure", "warning", 3, "low")
+        strong = self.diagnosis("cpu_pressure", "critical", 1, "high")
+        result = build_recommendations([weak, strong], now_utc=NOW_UTC)
+
+        self.assertEqual(result["source_warning_count"], 1)
+        self.assertTrue(result["items"])
+        self.assertTrue(all(
+            item["diagnostic_level"] == "critical"
+            and item["diagnostic_priority"] == 1
+            and item["diagnostic_confidence"] == "high"
+            for item in result["items"]
+        ))
+        self.assertEqual(
+            len({item["recommendation_id"] for item in result["items"]}),
+            len(result["items"]),
+        )
+
+    def test_duplicate_issue_selection_is_independent_of_input_order(self):
+        weak = self.diagnosis("ram_pressure", "warning", 2, "medium")
+        strong = self.diagnosis("ram_pressure", "critical", 3, "low")
+        forward = build_recommendations([weak, strong], now_utc=NOW_UTC)
+        reverse = build_recommendations([strong, weak], now_utc=NOW_UTC)
+
+        self.assertEqual(
+            [(item["diagnostic_level"], item["diagnostic_priority"], item["diagnostic_confidence"])
+             for item in forward["items"]],
+            [(item["diagnostic_level"], item["diagnostic_priority"], item["diagnostic_confidence"])
+             for item in reverse["items"]],
+        )
+        self.assertEqual(
+            [item["recommendation_id"] for item in forward["items"]],
+            [item["recommendation_id"] for item in reverse["items"]],
+        )
+
+    def test_invalid_fractional_or_boolean_limit_uses_safe_default(self):
+        diagnoses = [
+            self.diagnosis("cpu_pressure"),
+            self.diagnosis("ram_pressure"),
+            self.diagnosis("disk_space_pressure"),
+        ]
+        for invalid_limit in (True, 1.5, float("nan"), "2"):
+            with self.subTest(max_items=invalid_limit):
+                result = build_recommendations(
+                    diagnoses, max_items=invalid_limit, now_utc=NOW_UTC
+                )
+                self.assertEqual(len(result["items"]), 3)
+
+    def test_invalid_priority_and_confidence_are_normalized(self):
+        diagnosis = self.diagnosis(
+            "cpu_pressure", "warning", priority=True, confidence="unexpected"
+        )
+        result = build_recommendations([diagnosis], now_utc=NOW_UTC)
+        self.assertTrue(result["items"])
+        self.assertTrue(all(
+            item["diagnostic_priority"] == 2
+            and item["diagnostic_confidence"] == "low"
+            for item in result["items"]
+        ))
+
     def test_internal_ranking_fields_are_not_exposed(self):
         result = build_recommendations(
             [self.diagnosis(), self.diagnosis("disk_space_pressure")],

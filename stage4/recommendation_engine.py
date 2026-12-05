@@ -409,14 +409,37 @@ def _load_context_note(load_context, personal):
     return f"Текущий подтверждённый контекст нагрузки: {LOAD_LABELS[context]}."
 
 
+
+def _diagnosis_rank(diagnosis):
+    """Rank duplicate findings using Stage 1 facts only, never contextual data."""
+    level_rank = {"critical": 2, "warning": 1}.get(diagnosis.get("level"), 0)
+    priority = diagnosis.get("priority")
+    if isinstance(priority, bool) or priority not in (1, 2, 3):
+        priority = 2
+    confidence_rank = {"high": 3, "medium": 2, "low": 1}.get(
+        diagnosis.get("confidence"), 1
+    )
+    return level_rank, -priority, confidence_rank
+
+
+def _normalized_priority(value):
+    if isinstance(value, bool) or value not in (1, 2, 3):
+        return 2
+    return value
+
+
+def _normalized_confidence(value):
+    return value if value in ("high", "medium", "low") else "low"
+
+
 def _make_item(issue_id, diagnosis, template, notes, order=0, context_score=0):
     return {
         "recommendation_id": f"{issue_id}:{template['id']}",
         "issue_id": issue_id,
         "diagnosis_title": _text(diagnosis.get("title"), 160) or "Диагностический сигнал",
         "diagnostic_level": diagnosis.get("level", "warning"),
-        "diagnostic_priority": diagnosis.get("priority", 2),
-        "diagnostic_confidence": diagnosis.get("confidence", "low"),
+        "diagnostic_priority": _normalized_priority(diagnosis.get("priority")),
+        "diagnostic_confidence": _normalized_confidence(diagnosis.get("confidence")),
         "context_score": context_score,
         "_order": order,
         "title": template["title"],
@@ -587,10 +610,15 @@ def build_recommendations(
         diagnoses = []
     device_profile = device_profile if isinstance(device_profile, dict) else {}
 
-    try:
-        limit = min(10, max(1, int(max_items)))
-    except (TypeError, ValueError, OverflowError):
+    if (
+        isinstance(max_items, bool)
+        or not isinstance(max_items, (int, float))
+        or not math.isfinite(float(max_items))
+        or not float(max_items).is_integer()
+    ):
         limit = 5
+    else:
+        limit = min(10, max(1, int(max_items)))
 
     processes = _fresh_processes(
         process_snapshot,
@@ -598,7 +626,7 @@ def build_recommendations(
         process_max_age_seconds,
     )
 
-    active = []
+    active_by_issue = {}
     insufficient_signal = False
     for diagnosis in diagnoses:
         if not isinstance(diagnosis, dict):
@@ -607,7 +635,13 @@ def build_recommendations(
         if issue_id == "insufficient_system_metrics":
             insufficient_signal = True
         elif diagnosis.get("level") in ("warning", "critical"):
-            active.append((issue_id, diagnosis))
+            previous = active_by_issue.get(issue_id)
+            if previous is None or _diagnosis_rank(diagnosis) > _diagnosis_rank(previous):
+                active_by_issue[issue_id] = diagnosis
+
+    # Stage 1 normally merges findings by issue_id. Defensively deduplicate
+    # here so repeated input cannot hide a stronger finding or duplicate advice.
+    active = list(active_by_issue.items())
 
     if not active:
         if insufficient_signal or diagnostic_status in ("collecting", "insufficient_data"):
@@ -706,17 +740,8 @@ def build_recommendations(
     items.sort(
         key=lambda item: (
             -LEVEL_SCORE.get(item["diagnostic_level"], 0),
-            -PRIORITY_SCORE.get(
-                item["diagnostic_priority"]
-                if isinstance(item["diagnostic_priority"], int)
-                and not isinstance(item["diagnostic_priority"], bool)
-                else 2,
-                PRIORITY_SCORE[2],
-            ),
-            -CONFIDENCE_SCORE.get(
-                item["diagnostic_confidence"],
-                CONFIDENCE_SCORE["low"],
-            ),
+            -PRIORITY_SCORE[item["diagnostic_priority"]],
+            -CONFIDENCE_SCORE[item["diagnostic_confidence"]],
             -item["context_score"],
             item["_order"],
             item["recommendation_id"],
