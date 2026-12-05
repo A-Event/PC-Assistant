@@ -127,6 +127,36 @@ def _stage2_is_fresh(historical_insights, now_utc=None, max_age_seconds=DEFAULT_
     return -FUTURE_TIMESTAMP_TOLERANCE_SECONDS <= age <= max_age
 
 
+def _fresh_stage2_section(history, section_name, now_utc, max_age_seconds):
+    """Return one Stage 2 section only while its own source timestamp is fresh."""
+    if not isinstance(history, dict):
+        return None
+    section = history.get(section_name)
+    if not isinstance(section, dict):
+        return None
+
+    reference_value = section.get("reference_timestamp")
+    if not reference_value and section_name == "system_patterns":
+        source = history.get("source", {})
+        if isinstance(source, dict):
+            reference_value = source.get("reference_timestamp")
+
+    reference = _timestamp(reference_value)
+    current = (
+        _timestamp(now_utc)
+        if now_utc is not None
+        else datetime.now(timezone.utc)
+    )
+    max_age = _number(max_age_seconds, minimum=0)
+    if reference is None or current is None or max_age is None:
+        return None
+
+    age = (current - reference).total_seconds()
+    if not (-FUTURE_TIMESTAMP_TOLERANCE_SECONDS <= age <= max_age):
+        return None
+    return section
+
+
 def _issue_id(diagnosis):
     value = diagnosis.get("issue_id")
     if isinstance(value, str) and value.strip():
@@ -241,16 +271,15 @@ def _same_process_instance(historical, current_instances):
     )
 
 
-def _system_history_notes(issue_id, history):
+def _system_history_notes(issue_id, system):
     wanted = set(ISSUE_PATTERNS.get(issue_id, ()))
-    if not wanted or not isinstance(history, dict):
+    if not wanted or not isinstance(system, dict):
         return []
 
-    system = history.get("system_patterns", {})
-    windows = system.get("windows", {}) if isinstance(system, dict) else {}
+    windows = system.get("windows", {})
     notes = []
 
-    for key, title in (("24h", "за 24 часа"), ("7d", "за 7 дней")):
+    for key, title in (("1h", "за последний час"), ("24h", "за 24 часа"), ("7d", "за 7 дней")):
         window = windows.get(key, {}) if isinstance(windows, dict) else {}
         patterns = window.get("patterns", []) if isinstance(window, dict) else []
         if not isinstance(patterns, (list, tuple)):
@@ -276,17 +305,12 @@ def _system_history_notes(issue_id, history):
     return notes
 
 
-def _process_history_notes(issue_id, processes, history):
+def _process_history_notes(issue_id, processes, process_summaries):
     """Use recurring process history only for an exact currently running instance."""
-    if not isinstance(history, dict):
+    if not isinstance(process_summaries, dict):
         return []
 
-    process_summaries = history.get("process_summaries", {})
-    windows = (
-        process_summaries.get("windows", {})
-        if isinstance(process_summaries, dict)
-        else {}
-    )
+    windows = process_summaries.get("windows", {})
     if not isinstance(windows, dict):
         return []
 
@@ -298,7 +322,7 @@ def _process_history_notes(issue_id, processes, history):
 
     notes = []
     seen = set()
-    for window_key, window_title in (("24h", "за 24 часа"), ("7d", "за 7 дней")):
+    for window_key, window_title in (("1h", "за последний час"), ("24h", "за 24 часа"), ("7d", "за 7 дней")):
         window = windows.get(window_key, {})
         if not isinstance(window, dict) or window.get("status") != "available":
             continue
@@ -314,6 +338,8 @@ def _process_history_notes(issue_id, processes, history):
 
             for historical in ranking:
                 if not isinstance(historical, dict):
+                    continue
+                if historical.get("process_identity") != "pid_start_time":
                     continue
                 high = historical.get("high_usage", {})
                 if not isinstance(high, dict) or high.get("recurring") is not True:
@@ -432,7 +458,7 @@ def _base_score(diagnosis):
     )
 
 
-def _make_item(issue_id, diagnosis, template, score, notes, order=0):
+def _make_item(issue_id, diagnosis, template, score, notes, order=0, context_score=0):
     return {
         "recommendation_id": f"{issue_id}:{template['id']}",
         "issue_id": issue_id,
@@ -441,6 +467,7 @@ def _make_item(issue_id, diagnosis, template, score, notes, order=0):
         "diagnostic_priority": diagnosis.get("priority", 2),
         "diagnostic_confidence": diagnosis.get("confidence", "low"),
         "score": score,
+        "context_score": context_score,
         "_order": order,
         "title": template["title"],
         "action": template["action"],
@@ -452,7 +479,7 @@ def _make_item(issue_id, diagnosis, template, score, notes, order=0):
     }
 
 
-def _process_specific_items(issue_id, diagnosis, processes, score, notes):
+def _process_specific_items(issue_id, diagnosis, processes, score, notes, context_score=0):
     result = []
     cpu = processes["by_cpu"]
     ram = processes["by_ram"]
@@ -476,7 +503,7 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes):
             "expected": "Вы сможете проверить, является ли активность приложения ожидаемой.",
             "verify": "Сравните загрузку процесса и общую загрузку CPU в следующем снимке.",
         }
-        result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1))
+        result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1, context_score))
 
     if issue_id == "ram_pressure" and ram and ram[0]["memory_mb"] >= 128.0:
         item = ram[0]
@@ -500,7 +527,7 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes):
             ),
             "verify": "Повторно проверьте доступную RAM и потребление этого процесса.",
         }
-        result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1))
+        result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1, context_score))
 
     if issue_id in ("joint_resource_growth", "combined_resource_pressure"):
         cpu_by_name = {item["name"].casefold(): item for item in cpu}
@@ -533,7 +560,7 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes):
                     "expected": "Вы сможете оценить вклад приложения сразу в два ресурса.",
                     "verify": "Сравните CPU и RAM этого процесса в следующем снимке.",
                 }
-                result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1))
+                result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1, context_score))
 
     return result
 
@@ -600,12 +627,18 @@ def build_recommendations(
             "source_warning_count": 0,
         }
 
-    history_is_fresh = _stage2_is_fresh(
+    usable_system_history = _fresh_stage2_section(
         historical_insights,
-        now_utc=now_utc,
-        max_age_seconds=stage2_max_age_seconds,
+        "system_patterns",
+        now_utc,
+        stage2_max_age_seconds,
     )
-    usable_history = historical_insights if history_is_fresh else None
+    usable_process_history = _fresh_stage2_section(
+        historical_insights,
+        "process_summaries",
+        now_utc,
+        stage2_max_age_seconds,
+    )
 
     items = []
     seen = set()
@@ -613,11 +646,11 @@ def build_recommendations(
         base_score = _base_score(diagnosis)
         context_notes = []
 
-        system_notes = _system_history_notes(issue_id, usable_history)
+        system_notes = _system_history_notes(issue_id, usable_system_history)
         process_history_notes = _process_history_notes(
             issue_id,
             processes,
-            usable_history,
+            usable_process_history,
         )
         personal_notes = _personal_notes(issue_id, personal_context)
 
@@ -659,6 +692,7 @@ def build_recommendations(
                 ranked_score,
                 context_notes,
                 order,
+                context_boost,
             )
             if item["recommendation_id"] not in seen:
                 seen.add(item["recommendation_id"])
@@ -670,6 +704,7 @@ def build_recommendations(
             processes,
             ranked_score,
             context_notes,
+            context_boost,
         ):
             if item["recommendation_id"] not in seen:
                 seen.add(item["recommendation_id"])
@@ -677,7 +712,19 @@ def build_recommendations(
 
     items.sort(
         key=lambda item: (
-            -item["score"],
+            -LEVEL_SCORE.get(item["diagnostic_level"], 0),
+            -PRIORITY_SCORE.get(
+                item["diagnostic_priority"]
+                if isinstance(item["diagnostic_priority"], int)
+                and not isinstance(item["diagnostic_priority"], bool)
+                else 2,
+                PRIORITY_SCORE[2],
+            ),
+            -CONFIDENCE_SCORE.get(
+                item["diagnostic_confidence"],
+                CONFIDENCE_SCORE["low"],
+            ),
+            -item["context_score"],
             item["_order"],
             item["recommendation_id"],
         )
@@ -685,6 +732,7 @@ def build_recommendations(
     items = items[:limit]
     for item in items:
         item.pop("_order", None)
+        item.pop("context_score", None)
 
     return {
         "status": "available",

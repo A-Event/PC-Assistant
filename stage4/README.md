@@ -9,12 +9,14 @@ diagnostic engine.
 - Only active Stage 1 warning and critical findings trigger recommendations.
 - Fresh process snapshots can add a specific observation about a process that
   contributes to CPU or RAM usage.
-- Stage 2 context is accepted only while its newest saved observation is
-  within ten minutes of the current time. Offline history remains available to
-  the Stage 2 panel but is not presented as current context for new advice.
-- Stage 2 process recurrence is used only when historical process identity
-  matches the current process by name, PID, and start time, and has enough
-  samples and recorded-snapshot coverage.
+- Stage 2 system and process history are freshness-checked independently.
+  Only observations from the last ten minutes can be used as current context;
+  older history remains available to the Stage 2 panel.
+- System patterns from 1-hour, 24-hour, and 7-day windows may add context when
+  their analysis has sufficient coverage and confidence.
+- Stage 2 process recurrence from 1-hour, 24-hour, and 7-day windows is used
+  only when historical process identity matches the current process by name,
+  PID, and start time, with enough samples and recorded-snapshot coverage.
 - Stage 3 personal-baseline comparisons add context only when the source
   explicitly marks history as fresh and the metric comparison has medium or
   high confidence.

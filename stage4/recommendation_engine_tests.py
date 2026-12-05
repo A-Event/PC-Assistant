@@ -177,6 +177,108 @@ class RecommendationEngineTests(unittest.TestCase):
             for note in item["context_notes"]
         ))
 
+    def test_one_hour_system_pattern_is_used_when_fresh(self):
+        history = self.stage2_history()
+        history["system_patterns"]["windows"]["1h"] = {
+            "patterns": [{
+                "id": "high_cpu_usage",
+                "status": "recurring",
+                "confidence": "medium",
+            }]
+        }
+        result = build_recommendations(
+            [self.diagnosis()],
+            historical_insights=history,
+            now_utc=NOW_UTC,
+        )
+        self.assertTrue(any(
+            "за последний час" in note
+            for item in result["items"]
+            for note in item["context_notes"]
+        ))
+
+    def test_stale_system_history_is_ignored_when_process_history_is_fresh(self):
+        history = self.stage2_history()
+        old = (NOW_UTC - timedelta(minutes=30)).isoformat()
+        history["system_patterns"]["reference_timestamp"] = old
+        history["source"]["reference_timestamp"] = old
+        history["system_patterns"]["windows"]["24h"] = {
+            "patterns": [{
+                "id": "high_cpu_usage",
+                "status": "recurring",
+                "confidence": "high",
+            }]
+        }
+        result = build_recommendations(
+            [self.diagnosis()],
+            historical_insights=history,
+            now_utc=NOW_UTC,
+        )
+        self.assertFalse(any(
+            "повторялось наблюдение" in note
+            for item in result["items"]
+            for note in item["context_notes"]
+        ))
+
+    def test_higher_diagnostic_priority_is_not_overridden_by_context(self):
+        cpu = self.diagnosis("cpu_pressure", "warning", 2, "medium")
+        disk = self.diagnosis("disk_space_pressure", "warning", 1, "medium")
+        history = self.stage2_history()
+        history["system_patterns"]["windows"]["24h"] = {
+            "patterns": [{
+                "id": "high_cpu_usage",
+                "status": "recurring",
+                "confidence": "high",
+            }]
+        }
+        history["process_summaries"]["windows"]["24h"] = {
+            "status": "available",
+            "rankings": {
+                "cpu": [{
+                    "process_name": "browser.exe",
+                    "process_identity": "pid_start_time",
+                    "process_pid": 501,
+                    "process_create_time": 1234.5,
+                    "samples": 12,
+                    "recorded_snapshot_ratio": 0.8,
+                    "high_usage": {
+                        "recurring": True,
+                        "samples": 6,
+                        "time_buckets": 3,
+                    },
+                }],
+                "memory": [],
+            },
+        }
+        personal = {
+            "source": {"history_status": "fresh"},
+            "comparison": {
+                "context": "moderate_load",
+                "metrics": {
+                    "cpu_percent": {
+                        "status": "higher_than_usual",
+                        "confidence": "high",
+                        "difference": 20.0,
+                    }
+                },
+            },
+        }
+        result = build_recommendations(
+            [cpu, disk],
+            process_snapshot=self.snapshot(
+                cpu=[{
+                    "name": "browser.exe",
+                    "cpu_percent": 20.0,
+                    "instances": [{"pid": 501, "create_time": 1234.5}],
+                }],
+            ),
+            now_monotonic=100.5,
+            historical_insights=history,
+            personal_context=personal,
+            now_utc=NOW_UTC,
+        )
+        self.assertEqual(result["items"][0]["issue_id"], "disk_space_pressure")
+
     def test_stage2_history_without_reference_timestamp_is_ignored(self):
         history = {
             "system_patterns": {
