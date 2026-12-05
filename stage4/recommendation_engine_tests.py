@@ -661,6 +661,17 @@ class RecommendationEngineTests(unittest.TestCase):
         )
         self.assertEqual(len(result["items"]), 2)
 
+        huge_limit = build_recommendations(
+            [
+                self.diagnosis("cpu_pressure"),
+                self.diagnosis("ram_pressure"),
+                self.diagnosis("disk_space_pressure"),
+            ],
+            max_items=10 ** 1000,
+            now_utc=NOW_UTC,
+        )
+        self.assertEqual(len(huge_limit["items"]), 3)
+
     def test_invalid_process_values_are_ignored_and_input_is_unchanged(self):
         diagnosis = self.diagnosis()
         original = dict(diagnosis)

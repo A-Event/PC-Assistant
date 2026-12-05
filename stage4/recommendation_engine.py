@@ -610,15 +610,14 @@ def build_recommendations(
         diagnoses = []
     device_profile = device_profile if isinstance(device_profile, dict) else {}
 
-    if (
-        isinstance(max_items, bool)
-        or not isinstance(max_items, (int, float))
-        or not math.isfinite(float(max_items))
-        or not float(max_items).is_integer()
-    ):
+    if isinstance(max_items, bool):
         limit = 5
-    else:
+    elif isinstance(max_items, int):
+        limit = min(10, max(1, max_items))
+    elif isinstance(max_items, float) and math.isfinite(max_items) and max_items.is_integer():
         limit = min(10, max(1, int(max_items)))
+    else:
+        limit = 5
 
     processes = _fresh_processes(
         process_snapshot,
