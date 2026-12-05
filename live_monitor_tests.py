@@ -1207,6 +1207,25 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
             def record_feedback(self, **kwargs):
                 self.calls.append(kwargs)
 
+            def get_feedback_summary(self):
+                return {
+                    "period_days": 90,
+                    "total_responses": len(self.calls),
+                    "helpfulness": {
+                        "helpful": 1,
+                        "not_helpful": 0,
+                        "unsure": 0,
+                        "unanswered": 0,
+                    },
+                    "outcomes": {
+                        "improved": 0,
+                        "unchanged": 0,
+                        "worsened": 0,
+                        "not_checked": 0,
+                        "unanswered": 1,
+                    },
+                }
+
         monitor = self.make_monitor()
         store = FakeStore()
         monitor.stage4_feedback_store = store
