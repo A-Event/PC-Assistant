@@ -409,21 +409,7 @@ def _load_context_note(load_context, personal):
     return f"Текущий подтверждённый контекст нагрузки: {LOAD_LABELS[context]}."
 
 
-def _base_score(diagnosis):
-    priority = diagnosis.get("priority")
-    if isinstance(priority, bool) or not isinstance(priority, int):
-        priority = 2
-    return (
-        LEVEL_SCORE.get(diagnosis.get("level"), 0)
-        + PRIORITY_SCORE.get(priority, PRIORITY_SCORE[2])
-        + CONFIDENCE_SCORE.get(
-            diagnosis.get("confidence"),
-            CONFIDENCE_SCORE["low"],
-        )
-    )
-
-
-def _make_item(issue_id, diagnosis, template, score, notes, order=0, context_score=0):
+def _make_item(issue_id, diagnosis, template, notes, order=0, context_score=0):
     return {
         "recommendation_id": f"{issue_id}:{template['id']}",
         "issue_id": issue_id,
@@ -431,7 +417,6 @@ def _make_item(issue_id, diagnosis, template, score, notes, order=0, context_sco
         "diagnostic_level": diagnosis.get("level", "warning"),
         "diagnostic_priority": diagnosis.get("priority", 2),
         "diagnostic_confidence": diagnosis.get("confidence", "low"),
-        "score": score,
         "context_score": context_score,
         "_order": order,
         "title": template["title"],
@@ -453,7 +438,7 @@ def _ram_process_threshold_mb(device_profile):
     return max(128.0, min(2048.0, total_ram_gb * 1024.0 * 0.03))
 
 
-def _process_specific_items(issue_id, diagnosis, processes, score, notes, context_score=0, device_profile=None):
+def _process_specific_items(issue_id, diagnosis, processes, notes, context_score=0, device_profile=None):
     result = []
     cpu = processes["by_cpu"]
     ram = processes["by_ram"]
@@ -478,7 +463,7 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes, contex
             "expected": "Вы сможете проверить, является ли активность приложения ожидаемой.",
             "verify": "Сравните загрузку процесса и общую загрузку CPU в следующем снимке.",
         }
-        result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1, context_score))
+        result.append(_make_item(issue_id, diagnosis, template, notes, -1, context_score))
 
     if issue_id == "ram_pressure" and ram and ram[0]["memory_mb"] >= memory_threshold_mb:
         item = ram[0]
@@ -502,7 +487,7 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes, contex
             ),
             "verify": "Повторно проверьте доступную RAM и потребление этого процесса.",
         }
-        result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1, context_score))
+        result.append(_make_item(issue_id, diagnosis, template, notes, -1, context_score))
 
     if issue_id == "ram_growth" and ram and ram[0]["memory_mb"] >= memory_threshold_mb:
         item = ram[0]
@@ -535,7 +520,6 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes, contex
                 issue_id,
                 diagnosis,
                 template,
-                score + 3,
                 notes,
                 -1,
                 context_score,
@@ -573,7 +557,7 @@ def _process_specific_items(issue_id, diagnosis, processes, score, notes, contex
                     "expected": "Вы сможете оценить вклад приложения сразу в два ресурса.",
                     "verify": "Сравните CPU и RAM этого процесса в следующем снимке.",
                 }
-                result.append(_make_item(issue_id, diagnosis, template, score + 3, notes, -1, context_score))
+                result.append(_make_item(issue_id, diagnosis, template, notes, -1, context_score))
 
     return result
 
@@ -656,7 +640,6 @@ def build_recommendations(
     items = []
     seen = set()
     for issue_id, diagnosis in active:
-        base_score = _base_score(diagnosis)
         context_notes = []
 
         system_notes = _system_history_notes(issue_id, usable_system_history)
@@ -694,15 +677,12 @@ def build_recommendations(
             + (4 if process_history_notes else 0)
             + (2 if personal_notes else 0)
         )
-        ranked_score = base_score + context_boost
-
         templates = TEMPLATES.get(issue_id, (GENERIC_TEMPLATE,))
         for order, template in enumerate(templates):
             item = _make_item(
                 issue_id,
                 diagnosis,
                 template,
-                ranked_score,
                 context_notes,
                 order,
                 context_boost,
@@ -715,7 +695,6 @@ def build_recommendations(
             issue_id,
             diagnosis,
             processes,
-            ranked_score,
             context_notes,
             context_boost,
             device_profile,
@@ -747,7 +726,6 @@ def build_recommendations(
     for item in items:
         item.pop("_order", None)
         item.pop("context_score", None)
-        item.pop("score", None)
 
     return {
         "status": "available",

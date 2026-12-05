@@ -683,5 +683,46 @@ class RecommendationEngineTests(unittest.TestCase):
         self.assertEqual(diagnosis, original)
 
 
+
+    def test_confidence_precedes_additional_context(self):
+        history = self.stage2_history()
+        history["system_patterns"]["windows"]["24h"] = {
+            "patterns": [{
+                "id": "high_cpu_usage",
+                "status": "recurring",
+                "confidence": "high",
+            }]
+        }
+        result = build_recommendations(
+            [
+                self.diagnosis("cpu_pressure", "warning", 2, "medium"),
+                self.diagnosis("ram_pressure", "warning", 2, "high"),
+            ],
+            historical_insights=history,
+            now_utc=NOW_UTC,
+        )
+        self.assertEqual(result["items"][0]["issue_id"], "ram_pressure")
+
+    def test_equal_rank_order_is_stable_when_input_order_changes(self):
+        cpu = self.diagnosis("cpu_pressure", "warning", 2, "high")
+        disk = self.diagnosis("disk_space_pressure", "warning", 2, "high")
+        forward = build_recommendations([cpu, disk], now_utc=NOW_UTC)
+        reverse = build_recommendations([disk, cpu], now_utc=NOW_UTC)
+
+        self.assertEqual(
+            [item["recommendation_id"] for item in forward["items"]],
+            [item["recommendation_id"] for item in reverse["items"]],
+        )
+
+    def test_internal_ranking_fields_are_not_exposed(self):
+        result = build_recommendations(
+            [self.diagnosis(), self.diagnosis("disk_space_pressure")],
+            now_utc=NOW_UTC,
+        )
+        forbidden_fields = {"score", "context_score", "_order"}
+        for item in result["items"]:
+            with self.subTest(recommendation=item["recommendation_id"]):
+                self.assertTrue(forbidden_fields.isdisjoint(item))
+
 if __name__ == "__main__":
     unittest.main()
