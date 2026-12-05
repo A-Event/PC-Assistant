@@ -786,6 +786,47 @@ class RecommendationEngineTests(unittest.TestCase):
             for item in result["items"]
         ))
 
+
+    def test_malformed_context_and_diagnostic_fields_are_ignored_safely(self):
+        malformed_diagnosis = {
+            "category": ["not", "hashable"],
+            "level": "warning",
+            "priority": {"unexpected": "mapping"},
+            "confidence": ["not", "a", "label"],
+        }
+        history = self.stage2_history()
+        history["system_patterns"]["windows"]["24h"] = {
+            "patterns": [{
+                "id": ["malformed", "pattern"],
+                "status": "recurring",
+                "confidence": "high",
+            }]
+        }
+        personal = {
+            "source": {"history_status": "fresh"},
+            "comparison": {
+                "context": ["malformed"],
+                "metrics": {},
+            },
+        }
+        result = build_recommendations(
+            [malformed_diagnosis],
+            historical_insights=history,
+            personal_context=personal,
+            load_context={"context": ["malformed"], "tracker_status": "stable"},
+            now_utc=NOW_UTC,
+        )
+
+        self.assertEqual(result["status"], "available")
+        self.assertTrue(result["items"])
+        self.assertTrue(all(
+            item["issue_id"] == "unknown_issue"
+            and item["diagnostic_priority"] == 2
+            and item["diagnostic_confidence"] == "low"
+            and not item["context_notes"]
+            for item in result["items"]
+        ))
+
     def test_internal_ranking_fields_are_not_exposed(self):
         result = build_recommendations(
             [self.diagnosis(), self.diagnosis("disk_space_pressure")],
