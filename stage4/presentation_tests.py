@@ -31,6 +31,7 @@ class RecommendationPresentationTests(unittest.TestCase):
                 "diagnostic_priority": 1,
                 "diagnostic_confidence": "low",
                 "diagnosis_title": "Высокая нагрузка CPU",
+                "evidence": "CPU остаётся на уровне 95%.",
                 "title": "Проверьте процессы",
                 "action": "Сравните список процессов.",
                 "rationale": "Нагрузка сохраняется.",
@@ -39,6 +40,7 @@ class RecommendationPresentationTests(unittest.TestCase):
                 "verification": "Повторите измерение.",
             }],
         })
+        self.assertIn("Что показала диагностика: CPU остаётся на уровне 95%.", text)
         self.assertIn("Что сделать: Сравните список процессов.", text)
         self.assertIn("Почему это подходит: Нагрузка сохраняется.", text)
         self.assertIn("История показывает повторение.", text)
@@ -55,6 +57,27 @@ class RecommendationPresentationTests(unittest.TestCase):
         })
         self.assertIn("не удалось подобрать", text)
 
+
+
+    def test_non_dictionary_items_do_not_break_visible_numbering(self):
+        item = {
+            "diagnostic_level": "warning",
+            "diagnosis_title": "Проверка",
+            "title": "Проверьте показатели",
+            "action": "Сравните данные.",
+            "rationale": "Есть основание для проверки.",
+        }
+        text = format_recommendations({
+            "status": "available",
+            "items": [None, item, "invalid", dict(item)],
+        })
+        numbered_lines = [
+            line for line in text.splitlines()
+            if line.startswith(("1. ", "2. ", "3. "))
+        ]
+        self.assertEqual(len(numbered_lines), 2)
+        self.assertTrue(numbered_lines[0].startswith("1. "))
+        self.assertTrue(numbered_lines[1].startswith("2. "))
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,9 +51,11 @@ def format_recommendations(result):
         ),
     ]
 
-    for index, item in enumerate(items, start=1):
+    display_index = 0
+    for item in items:
         if not isinstance(item, dict):
             continue
+        display_index += 1
 
         level = LEVEL_LABELS.get(
             item.get("diagnostic_level"),
@@ -70,11 +72,18 @@ def format_recommendations(result):
 
         lines.extend([
             "",
-            f"{index}. {item.get('title', 'Проверьте показатели')}",
+            f"{display_index}. {item.get('title', 'Проверьте показатели')}",
             (
                 f"Основание: {level} — "
                 f"{item.get('diagnosis_title', 'диагностический сигнал')}."
             ),
+        ])
+
+        evidence = item.get("evidence")
+        if isinstance(evidence, str) and evidence.strip():
+            lines.append(f"Что показала диагностика: {evidence.strip()}")
+
+        lines.extend([
             f"Приоритет исходного предупреждения: {priority}.",
             f"Уверенность исходной диагностики: {confidence}.",
             f"Что сделать: {item.get('action', '')}",

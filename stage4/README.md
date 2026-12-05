@@ -25,8 +25,9 @@ diagnostic engine.
 - Ranking considers the original diagnostic level, priority, and confidence.
   Fresh context can improve ordering modestly, but cannot override severity.
 - Each item explains what to do, why it is relevant, the possible outcome, and
-  how to verify it. The presentation also shows the original diagnostic
-  priority and confidence so users can understand why recommendations are ordered.
+  how to verify it. When available, the original diagnostic evidence is shown
+  alongside the source level, priority, and confidence so users can understand
+  both the basis of the advice and why recommendations are ordered.
 - Catalog contract tests check that each supported issue has a complete,
   non-empty template and that templates do not contain direct system commands.
 - Unknown findings receive a conservative generic recommendation.
