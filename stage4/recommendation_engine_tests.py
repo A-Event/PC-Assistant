@@ -670,7 +670,19 @@ class RecommendationEngineTests(unittest.TestCase):
             max_items=10 ** 1000,
             now_utc=NOW_UTC,
         )
-        self.assertEqual(len(huge_limit["items"]), 3)
+        ten_limit = build_recommendations(
+            [
+                self.diagnosis("cpu_pressure"),
+                self.diagnosis("ram_pressure"),
+                self.diagnosis("disk_space_pressure"),
+            ],
+            max_items=10,
+            now_utc=NOW_UTC,
+        )
+        self.assertEqual(
+            [item["recommendation_id"] for item in huge_limit["items"]],
+            [item["recommendation_id"] for item in ten_limit["items"]],
+        )
 
     def test_invalid_process_values_are_ignored_and_input_is_unchanged(self):
         diagnosis = self.diagnosis()
@@ -767,12 +779,19 @@ class RecommendationEngineTests(unittest.TestCase):
             self.diagnosis("ram_pressure"),
             self.diagnosis("disk_space_pressure"),
         ]
+        default_result = build_recommendations(diagnoses, now_utc=NOW_UTC)
+        default_ids = [
+            item["recommendation_id"] for item in default_result["items"]
+        ]
         for invalid_limit in (True, 1.5, float("nan"), "2"):
             with self.subTest(max_items=invalid_limit):
                 result = build_recommendations(
                     diagnoses, max_items=invalid_limit, now_utc=NOW_UTC
                 )
-                self.assertEqual(len(result["items"]), 3)
+                self.assertEqual(
+                    [item["recommendation_id"] for item in result["items"]],
+                    default_ids,
+                )
 
     def test_invalid_priority_and_confidence_are_normalized(self):
         diagnosis = self.diagnosis(
@@ -783,6 +802,47 @@ class RecommendationEngineTests(unittest.TestCase):
         self.assertTrue(all(
             item["diagnostic_priority"] == 2
             and item["diagnostic_confidence"] == "low"
+            for item in result["items"]
+        ))
+
+
+    def test_malformed_context_and_diagnostic_fields_are_ignored_safely(self):
+        malformed_diagnosis = {
+            "category": ["not", "hashable"],
+            "level": "warning",
+            "priority": {"unexpected": "mapping"},
+            "confidence": ["not", "a", "label"],
+        }
+        history = self.stage2_history()
+        history["system_patterns"]["windows"]["24h"] = {
+            "patterns": [{
+                "id": ["malformed", "pattern"],
+                "status": "recurring",
+                "confidence": "high",
+            }]
+        }
+        personal = {
+            "source": {"history_status": "fresh"},
+            "comparison": {
+                "context": ["malformed"],
+                "metrics": {},
+            },
+        }
+        result = build_recommendations(
+            [malformed_diagnosis],
+            historical_insights=history,
+            personal_context=personal,
+            load_context={"context": ["malformed"], "tracker_status": "stable"},
+            now_utc=NOW_UTC,
+        )
+
+        self.assertEqual(result["status"], "available")
+        self.assertTrue(result["items"])
+        self.assertTrue(all(
+            item["issue_id"] == "unknown_issue"
+            and item["diagnostic_priority"] == 2
+            and item["diagnostic_confidence"] == "low"
+            and not item["context_notes"]
             for item in result["items"]
         ))
 
