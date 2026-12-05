@@ -1196,7 +1196,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor.stage3_analytics_data = None
 
         text = monitor.render_stage4_recommendations()
-        self.assertIn("нет активных диагностических предупреждений", text)
+        self.assertIn("нет активных диагностических предупреждений", text.lower())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

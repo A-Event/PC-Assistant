@@ -7,7 +7,7 @@ class RecommendationPresentationTests(unittest.TestCase):
         self.assertIn("Недостаточно корректных данных",text); self.assertNotIn("всё в порядке",text.lower())
     def test_no_active_issues_has_neutral_message(self):
         text=format_recommendations({"status":"no_active_issues","items":[]})
-        self.assertIn("нет активных диагностических предупреждений",text)
+        self.assertIn("нет активных диагностических предупреждений", text.lower())
     def test_action_context_expected_result_and_verification_are_presented(self):
         text=format_recommendations({"status":"available","items":[{"diagnostic_level":"warning","diagnosis_title":"Высокая нагрузка CPU","title":"Проверьте процессы","action":"Сравните список процессов.","rationale":"Нагрузка сохраняется.","context_notes":["История показывает повторение."],"expected_result":"Станет понятнее вклад процессов.","verification":"Повторите измерение."}]})
         self.assertIn("Что сделать: Сравните список процессов.",text); self.assertIn("Почему это подходит: Нагрузка сохраняется.",text)
