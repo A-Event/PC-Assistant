@@ -736,6 +736,7 @@ def build_recommendations(
     for item in items:
         item.pop("_order", None)
         item.pop("context_score", None)
+        item.pop("score", None)
 
     return {
         "status": "available",

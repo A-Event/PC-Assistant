@@ -128,7 +128,7 @@ class RecommendationEngineTests(unittest.TestCase):
         )
         self.assertIn("720 МБ", item["action"])
         self.assertIn("не показывает", item["action"])
-        self.assertIn("повторные наблюдения", item["why"] if "повторные наблюдения" in item["why"] else item["expected_result"])
+        self.assertIn("повторные наблюдения", item["rationale"] if "повторные наблюдения" in item["rationale"] else item["expected_result"])
 
     def test_combined_pressure_detects_process_in_both_lists(self):
         result = build_recommendations(
