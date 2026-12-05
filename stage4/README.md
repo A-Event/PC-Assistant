@@ -1,0 +1,38 @@
+# Stage 4 — Contextual recommendations
+
+Stage 4 turns existing diagnostic findings into a short, ranked list of useful,
+user-controlled next steps. It is a recommendation layer, not another
+diagnostic engine.
+
+## First implementation
+
+- Only active Stage 1 warning and critical findings trigger recommendations.
+- Fresh process snapshots can add a specific observation about a process that
+  contributes to CPU or RAM usage.
+- Stage 2 recurring system patterns and Stage 3 personal-baseline comparisons
+  add context only when freshness and confidence are sufficient.
+- Ranking considers the original diagnostic level, priority, and confidence.
+- Each item explains what to do, why it is relevant, the possible outcome, and
+  how to verify it.
+- Unknown findings receive a conservative generic recommendation.
+- The UI displays a bounded list to avoid overwhelming users.
+
+## Safety and trust boundaries
+
+- No process is terminated, no setting is changed, and no cleanup is performed.
+- Process observations are contributions among recorded processes, not proof
+  of a sole cause or faulty application.
+- Stale process snapshots and stale Stage 3 history are not used for specific
+  process or personal-baseline advice.
+- Stage 2/3 data may add context but cannot create or escalate a diagnosis,
+  change its severity, or suppress a Stage 1 warning.
+- A recommendation is a possible next step, not a guarantee of improvement.
+- This version uses deterministic rules and templates, not a generative AI model.
+
+## Remaining work
+
+1. Validate usefulness and clarity on real Windows sessions.
+2. Connect additional historical process patterns only where coverage and
+   confidence are sufficient.
+3. Add a user feedback loop for usefulness and observed results.
+4. Tune ranking without changing diagnostic severity or confidence.

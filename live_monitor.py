@@ -34,6 +34,8 @@ from pc_assistant.stage3.load_context import classify_load_context
 from pc_assistant.stage3.context_tracker import LoadContextTracker
 from pc_assistant.stage3.history_integration import analyze_saved_device_context
 from pc_assistant.stage3.presentation import format_device_context_summary
+from pc_assistant.stage4.recommendation_engine import build_recommendations
+from pc_assistant.stage4.presentation import format_recommendations
 
 
 # =====================================
@@ -81,10 +83,12 @@ class LiveMonitor:
         self.last_analytics_update = 0.0
         self.last_stage2_analytics_update = 0.0
         self.stage2_analytics_queue = queue.Queue(maxsize=1)
+        self.stage2_analytics_data = None
         self.stage2_analytics_running = False
         self.stage2_analytics_thread = None
         self.last_stage3_analytics_update = 0.0
         self.stage3_analytics_queue = queue.Queue(maxsize=1)
+        self.stage3_analytics_data = None
         self.stage3_analytics_running = False
         self.stage3_analytics_thread = None
         self.system_drive = get_system_drive()
@@ -674,6 +678,36 @@ class LiveMonitor:
             pady=5,
         )
 
+        # Контекстные рекомендации четвёртого этапа
+        stage4_frame = tk.Frame(
+            self.main_frame,
+            bg="#222938",
+            padx=15,
+            pady=10,
+        )
+        stage4_frame.pack(fill="x", padx=20, pady=5)
+
+        tk.Label(
+            stage4_frame,
+            text="ПОДХОДЯЩИЕ ДЕЙСТВИЯ",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.stage4_recommendation_label = tk.Label(
+            stage4_frame,
+            text="Ожидание результатов диагностики...",
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+            wraplength=800,
+        )
+        self.stage4_recommendation_label.pack(fill="x", pady=(5, 0))
+
+
         # Процессы
 
         processes = tk.Frame(
@@ -943,6 +977,7 @@ class LiveMonitor:
             return
 
         if succeeded:
+            self.stage2_analytics_data = payload
             label.config(text=format_long_term_summary(payload))
         else:
             label.config(
@@ -998,7 +1033,7 @@ class LiveMonitor:
         """Worker target: read persisted context history and format a summary."""
         try:
             result = analyze_saved_device_context(self.device_facts)
-            message = (True, format_device_context_summary(result))
+            message = (True, result)
         except Exception as error:
             message = (False, str(error))
 
@@ -1029,7 +1064,8 @@ class LiveMonitor:
             return
 
         if succeeded:
-            label.config(text=payload)
+            self.stage3_analytics_data = payload
+            label.config(text=format_device_context_summary(payload))
         else:
             label.config(
                 text=(
@@ -1720,6 +1756,22 @@ class LiveMonitor:
         return str(value) if value else ""
 
     def render_diagnostics(self):
+    def render_stage4_recommendations(self):
+        """Use fresh live data plus cached Stage 2/3 analysis results."""
+        result = build_recommendations(
+            diagnoses=getattr(self, "diagnoses", []),
+            process_snapshot=getattr(self, "process_snapshot", {}),
+            device_profile=getattr(self, "device_profile", {}),
+            load_context=getattr(self, "current_load_context", {}),
+            historical_insights=getattr(self, "stage2_analytics_data", None),
+            personal_context=getattr(self, "stage3_analytics_data", None),
+            diagnostic_status=getattr(self, "diagnostic_status", "collecting"),
+            now_monotonic=time.monotonic(),
+            process_max_age_seconds=PROCESS_DATA_MAX_AGE,
+            max_items=5,
+        )
+        return format_recommendations(result)
+
 
         if not self.diagnoses:
             status = getattr(self, "diagnostic_status", "collecting")
@@ -1932,6 +1984,10 @@ class LiveMonitor:
 
         self.diagnosis_label.config(
             text=self.render_diagnostics()
+        )
+
+        self.stage4_recommendation_label.config(
+            text=self.render_stage4_recommendations()
         )
 
         self.events_label.config(

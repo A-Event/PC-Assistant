@@ -16,6 +16,7 @@ diagnostics, long-term history analysis, and device-specific context.
 - **Stage 3 — individual device context:** learns separate resource-load baselines
   for low, moderate, and high load. It describes differences from the device's
   history but does not diagnose hardware faults or change Stage 1 warnings.
+- **Stage 4 — contextual recommendations:** ranks non-destructive, user-controlled next steps using active Stage 1 findings, fresh process observations, Stage 2 recurring patterns, and Stage 3 personal context. It never executes actions or changes diagnostic severity.
 
 ## Design boundaries
 
@@ -23,6 +24,7 @@ diagnostics, long-term history analysis, and device-specific context.
 - The diagnostic profile controls diagnostic thresholds and default wording;
   users can change explanation style without changing those thresholds.
 - Stage 2 and Stage 3 are descriptive analytics, not independent diagnostic engines.
+- Stage 4 recommends possible next steps but does not create or escalate diagnoses, suppress warnings, or execute system actions.
 - CPU/RAM load categories do not identify activities such as gaming or browsing.
 - The current release uses deterministic rules and statistics; it does not include
   a built-in generative AI model or a trained machine-learning model.

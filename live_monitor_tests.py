@@ -422,6 +422,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         analyze_mock.assert_called_once_with()
         format_mock.assert_called_once_with({"sample": "result"})
         self.assertEqual(label.text, "Stage 2 analytics ready")
+        self.assertEqual(monitor.stage2_analytics_data, {"sample": "result"})
         self.assertFalse(monitor.stage2_analytics_running)
         self.assertIsNone(monitor.stage2_analytics_thread)
 
@@ -639,6 +640,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         analyze_mock.assert_called_once_with(monitor.device_facts)
         format_mock.assert_called_once_with({"sample": "result"})
         self.assertEqual(label.text, "Stage 3 personal profile ready")
+        self.assertEqual(monitor.stage3_analytics_data, {"sample": "result"})
         self.assertFalse(monitor.stage3_analytics_running)
         self.assertIsNone(monitor.stage3_analytics_thread)
 
@@ -1155,6 +1157,46 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
             "Интеграция работает",
         )
 
+
+    def test_stage4_renderer_uses_fresh_process_and_diagnostic_context(self):
+        monitor = self.make_monitor()
+        monitor.diagnoses = [{
+            "issue_id": "cpu_pressure",
+            "level": "warning",
+            "priority": 2,
+            "confidence": "medium",
+            "title": "Высокая нагрузка CPU",
+            "evidence": "CPU: 95%",
+        }]
+        monitor.process_snapshot = {
+            "timestamp": 100.0,
+            "by_cpu": [{"name": "browser.exe", "cpu_percent": 18.0}],
+            "by_ram": [],
+        }
+        monitor.device_profile = {}
+        monitor.current_load_context = {
+            "context": "moderate_load",
+            "tracker_status": "stable",
+        }
+        monitor.stage2_analytics_data = None
+        monitor.stage3_analytics_data = None
+
+        with patch("pc_assistant.live_monitor.time.monotonic", return_value=100.5):
+            text = monitor.render_stage4_recommendations()
+
+        self.assertIn("browser.exe", text)
+        self.assertIn("ПОДХОДЯЩИЕ ДЕЙСТВИЯ", text)
+        self.assertIn("ничего не меняет автоматически", text)
+
+    def test_stage4_renderer_does_not_recommend_actions_when_healthy(self):
+        monitor = self.make_monitor()
+        monitor.diagnoses = []
+        monitor.diagnostic_status = "healthy"
+        monitor.stage2_analytics_data = None
+        monitor.stage3_analytics_data = None
+
+        text = monitor.render_stage4_recommendations()
+        self.assertIn("нет активных диагностических предупреждений", text)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
