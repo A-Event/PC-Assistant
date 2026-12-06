@@ -259,7 +259,8 @@ def _system_history_notes(issue_id, system):
             pattern_id = item.get("id") or item.get("pattern") or item.get("metric")
             confidence = item.get("confidence")
             if (
-                pattern_id in wanted
+                isinstance(pattern_id, str)
+                and pattern_id in wanted
                 and item.get("status") == "recurring"
                 and confidence in ("medium", "high")
             ):
@@ -367,7 +368,12 @@ def _personal_notes(issue_id, personal):
     if not isinstance(metrics, dict):
         return []
 
-    context = LOAD_LABELS.get(comparison.get("context"))
+    context_value = comparison.get("context")
+    context = (
+        LOAD_LABELS.get(context_value)
+        if isinstance(context_value, str)
+        else None
+    )
     notes = []
     for metric, expected_status in ISSUE_METRICS.get(issue_id, ()):
         item = metrics.get(metric, {})
@@ -399,7 +405,7 @@ def _load_context_note(load_context, personal):
         context = load_context.get("context")
         status = load_context.get("tracker_status")
 
-    if context not in LOAD_LABELS and isinstance(personal, dict):
+    if (not isinstance(context, str) or context not in LOAD_LABELS) and isinstance(personal, dict):
         source = personal.get("source", {})
         if isinstance(source, dict) and source.get("history_status") == "fresh":
             classified = personal.get("load_context", {})
@@ -407,7 +413,11 @@ def _load_context_note(load_context, personal):
                 context = classified.get("context")
                 status = classified.get("status")
 
-    if context not in LOAD_LABELS or status not in (None, "stable", "classified", "ready"):
+    if (
+        not isinstance(context, str)
+        or context not in LOAD_LABELS
+        or status not in (None, "stable", "classified", "ready")
+    ):
         return None
     return f"Текущий подтверждённый контекст нагрузки: {LOAD_LABELS[context]}."
 
@@ -419,9 +429,10 @@ def _diagnosis_rank(diagnosis):
     priority = diagnosis.get("priority")
     if isinstance(priority, bool) or priority not in (1, 2, 3):
         priority = 2
-    confidence_rank = {"high": 3, "medium": 2, "low": 1}.get(
-        diagnosis.get("confidence"), 1
-    )
+    confidence = diagnosis.get("confidence")
+    if not isinstance(confidence, str):
+        confidence = "low"
+    confidence_rank = {"high": 3, "medium": 2, "low": 1}.get(confidence, 1)
     return level_rank, -priority, confidence_rank
 
 
