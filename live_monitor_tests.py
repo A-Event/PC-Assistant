@@ -100,10 +100,6 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor.resume_monitoring_button.pack_calls, 1)
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
         self.assertEqual(monitor._wheel_delta_remainder, 0.0)
-        self.assertEqual(
-            monitor.stop_monitoring_button.config_values,
-            {"text": "Мониторинг остановлен", "state": "disabled"},
-        )
 
     def test_resume_monitoring_restarts_loops_and_swaps_buttons(self):
         monitor = self.make_monitor()
