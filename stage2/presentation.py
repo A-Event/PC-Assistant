@@ -62,13 +62,36 @@ def _format_process_entry(item, metric):
     return f"  • {name}{identity}: {values}{recurrence_note}"
 
 
+def _deduplicate_patterns(patterns):
+    """Keep one presentation row per metric, preferring the strongest result."""
+    selected = {}
+    rank = {
+        "recurring": 3,
+        "not_recurring": 2,
+        "insufficient_data": 1,
+        "insufficient_coverage": 1,
+    }
+
+    for item in patterns:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("id") or item.get("metric") or "").strip()
+        if not key:
+            continue
+        previous = selected.get(key)
+        if previous is None or rank.get(item.get("status"), 0) > rank.get(previous.get("status"), 0):
+            selected[key] = item
+
+    return list(selected.values())
+
+
 def _append_system_window(lines, system_patterns, window_name, window_title):
     window = (system_patterns.get("windows") or {}).get(window_name)
     if not isinstance(window, dict) or window.get("status") != "available":
         lines.append(f"{window_title}: пока недостаточно истории.")
         return
 
-    patterns = window.get("patterns") or []
+    patterns = _deduplicate_patterns(window.get("patterns") or [])
     recurring = [
         item for item in patterns
         if isinstance(item, dict) and item.get("status") == "recurring"
