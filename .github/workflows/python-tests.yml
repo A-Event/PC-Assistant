@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   unittest:
@@ -57,3 +57,94 @@ jobs:
           name: PC-Assistant-Windows
           path: "dist/PC Assistant.exe"
           if-no-files-found: error
+
+      - name: Prepare portable ZIP release
+        if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]') }}
+        shell: pwsh
+        run: |
+          $packageDir = "release/PC Assistant"
+          New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+          Copy-Item "dist/PC Assistant.exe" "$packageDir/PC Assistant.exe"
+          Copy-Item "pc_assistant/LICENSE" "$packageDir/LICENSE"
+
+          @'
+          PC ASSISTANT — PORTABLE WINDOWS VERSION
+
+          INSTALLATION
+          1. Extract all files from this ZIP archive to a normal folder.
+          2. Open the extracted folder.
+          3. Double-click "PC Assistant.exe".
+
+          Python does not need to be installed. The application and its runtime
+          dependencies are bundled into the executable.
+
+          SYSTEM REQUIREMENTS
+          - Windows 10 or Windows 11
+          - 64-bit x86 (x64) Windows
+          - Internet connection is not required for normal operation.
+
+          YOUR DATA
+          Settings and monitoring history are stored separately from this folder:
+          %LOCALAPPDATA%\PC Assistant
+
+          Removing the application folder does not remove this user data.
+
+          SECURITY
+          This build is not code-signed, so Windows may show a SmartScreen
+          publisher warning. Do not disable Windows security tools. Only run
+          software downloaded from the official project Releases page.
+
+          SUPPORT
+          This package is built for Windows x64. macOS, Linux and Windows ARM
+          builds are not included in this release.
+          '@ | Set-Content -Path "$packageDir/README_START_HERE.txt" -Encoding UTF8
+
+          $archive = "dist/PC-Assistant-Windows-x64.zip"
+          Compress-Archive -Path "$packageDir/*" -DestinationPath $archive -CompressionLevel Optimal -Force
+
+          $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLower()
+          "$hash  PC-Assistant-Windows-x64.zip" | Set-Content -Path "$archive.sha256" -Encoding ASCII
+
+      - name: Upload portable ZIP as workflow artifact
+        if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: PC-Assistant-Windows-x64-ZIP
+          path: |
+            dist/PC-Assistant-Windows-x64.zip
+            dist/PC-Assistant-Windows-x64.zip.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-beta.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: PC Assistant 0.1.0 Beta ${{ github.run_number }} (Windows x64)
+          draft: false
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/PC-Assistant-Windows-x64.zip
+            dist/PC-Assistant-Windows-x64.zip.sha256
+          body: |
+            ## PC Assistant 0.1.0 Beta ${{ github.run_number }}
+
+            Portable Windows x64 build from commit ${{ github.sha }}.
+
+            ### Installation
+            1. Download PC-Assistant-Windows-x64.zip.
+            2. Extract the archive.
+            3. Run PC Assistant.exe.
+
+            Python is not required. The ZIP includes a short start guide and the project license.
+
+            Compatibility: Windows 10/11, x64. macOS, Linux and Windows ARM are not included in this build.
+
+            Important: This is a beta release. The application is not code-signed; Windows may display a publisher warning.
+            Use the SHA-256 file to verify the downloaded ZIP.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
