@@ -65,9 +65,17 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         class FakeButton:
             def __init__(self):
                 self.config_values = None
+                self.pack_forget_calls = 0
+                self.pack_calls = 0
 
             def config(self, **kwargs):
                 self.config_values = kwargs
+
+            def pack_forget(self):
+                self.pack_forget_calls += 1
+
+            def pack(self, **kwargs):
+                self.pack_calls += 1
 
         class Resettable:
             def __init__(self):
@@ -78,6 +86,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
 
         monitor.root = FakeRoot()
         monitor.stop_monitoring_button = FakeButton()
+        monitor.resume_monitoring_button = FakeButton()
         monitor.process_monitor = Resettable()
         monitor.diagnostic_engine = Resettable()
 
@@ -87,6 +96,8 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor.root.destroy_calls, 0)
         self.assertEqual(monitor.process_monitor.reset_calls, 1)
         self.assertEqual(monitor.diagnostic_engine.reset_calls, 1)
+        self.assertEqual(monitor.stop_monitoring_button.pack_forget_calls, 1)
+        self.assertEqual(monitor.resume_monitoring_button.pack_calls, 1)
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
         self.assertEqual(monitor._wheel_delta_remainder, 0.0)
         self.assertEqual(
