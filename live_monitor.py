@@ -158,6 +158,8 @@ class LiveMonitor:
         # =====================================
 
         self.running = True
+        self._monitoring_generation = 0
+        self._monitoring_after_jobs = {}
 
         # User feedback is optional, local-only, and isolated from diagnosis.
         self.stage4_feedback_store = RecommendationFeedbackStore()
@@ -853,6 +855,21 @@ class LiveMonitor:
         )
         self.stop_monitoring_button.pack(side="right")
 
+        self.resume_monitoring_button = tk.Button(
+            footer,
+            text="Возобновить мониторинг",
+            command=self.resume_monitoring,
+            bg="#23865b",
+            fg="white",
+            activebackground="#2da873",
+            activeforeground="white",
+            relief="flat",
+            padx=15,
+            pady=8,
+            font=("Segoe UI", 10, "bold"),
+            cursor="hand2",
+        )
+
     def on_explanation_style_changed(self, event=None):
         """Change only presentation; diagnostic profile and thresholds stay intact."""
         selected = self.style_names.get(self.style_selector.get(), "casual")
@@ -1305,7 +1322,7 @@ class LiveMonitor:
         if not self.running:
             return
 
-        self.root.after(METRICS_INTERVAL, self.update_metrics)
+        self._schedule_monitoring_callback(METRICS_INTERVAL, self.update_metrics)
         now = time.monotonic()
         self.handle_metric_sampling_gap(now)
 
@@ -1396,7 +1413,7 @@ class LiveMonitor:
         if not self.running:
             return
 
-        self.root.after(PROCESS_INTERVAL, self.update_processes)
+        self._schedule_monitoring_callback(PROCESS_INTERVAL, self.update_processes)
         try:
             self.process_snapshot = (
                 self.process_monitor.update(limit=10)
@@ -1441,7 +1458,7 @@ class LiveMonitor:
         if not self.running:
             return
 
-        self.root.after(DISK_INTERVAL, self.update_disk)
+        self._schedule_monitoring_callback(DISK_INTERVAL, self.update_disk)
         try:
             self.disk = psutil.disk_usage(self.system_drive)
             self.last_disk_update = time.monotonic()
@@ -2260,7 +2277,7 @@ class LiveMonitor:
         if not self.running:
             return
 
-        self.root.after(UI_INTERVAL, self.update_interface)
+        self._schedule_monitoring_callback(UI_INTERVAL, self.update_interface)
         self.display_cpu = self.animate_value(
             self.display_cpu,
             self.cpu,
@@ -2357,8 +2374,26 @@ class LiveMonitor:
         )
 
     # =====================================
-    # ЗАВЕРШЕНИЕ
+    # УПРАВЛЕНИЕ МОНИТОРИНГОМ
     # =====================================
+
+    def _schedule_monitoring_callback(self, interval, callback):
+        """Schedule one loop callback tied to the current monitoring session."""
+        generation = getattr(self, "_monitoring_generation", 0)
+        jobs = getattr(self, "_monitoring_after_jobs", {})
+        key = callback.__name__
+
+        def run_if_current():
+            jobs.pop(key, None)
+            if (
+                not getattr(self, "running", False)
+                or generation != getattr(self, "_monitoring_generation", 0)
+            ):
+                return
+            callback()
+
+        job_id = self.root.after(interval, run_if_current)
+        jobs[key] = job_id
 
     def stop_monitoring(self):
         """Stop data collection while keeping the current window visible."""
@@ -2366,6 +2401,15 @@ class LiveMonitor:
             return
 
         self.running = False
+        self._monitoring_generation = getattr(self, "_monitoring_generation", 0) + 1
+
+        # Cancel scheduled monitoring loops so a quick resume cannot duplicate them.
+        for job_id in getattr(self, "_monitoring_after_jobs", {}).values():
+            try:
+                self.root.after_cancel(job_id)
+            except tk.TclError:
+                pass
+        self._monitoring_after_jobs = {}
 
         pending_jobs = (
             getattr(self, "_scroll_region_job", None),
@@ -2386,17 +2430,52 @@ class LiveMonitor:
         self.process_monitor.reset()
         self.diagnostic_engine.reset()
 
-        # Keep the last measurements and event history visible so the user
-        # can inspect them after monitoring has stopped.
+        # Keep the last measurements and event history visible.
         stop_button = getattr(self, "stop_monitoring_button", None)
+        resume_button = getattr(self, "resume_monitoring_button", None)
         if stop_button is not None:
-            try:
-                stop_button.config(
-                    text="Мониторинг остановлен",
-                    state="disabled",
-                )
-            except tk.TclError:
-                pass
+            stop_button.pack_forget()
+        if resume_button is not None:
+            resume_button.pack(side="right")
+
+    def resume_monitoring(self):
+        """Resume data collection and restore the stop button."""
+        if self.running:
+            return
+
+        self.running = True
+        self._monitoring_generation = getattr(self, "_monitoring_generation", 0) + 1
+
+        # Reset sampling continuity: the pause must not count as monitored time.
+        now = time.monotonic()
+        self.last_metrics_update = now
+        self.last_process_update = now
+        self.last_disk_update = now
+        self.cpu_high_since = None
+        self.cpu_high_streak = 0
+        self.ram_pressure_since = None
+        self.ram_pressure_streak = 0
+        if hasattr(self, "trend_analyzer"):
+            self.trend_analyzer.reset()
+        if hasattr(self, "correlation_analyzer"):
+            self.correlation_analyzer.reset()
+
+        resume_button = getattr(self, "resume_monitoring_button", None)
+        stop_button = getattr(self, "stop_monitoring_button", None)
+        if resume_button is not None:
+            resume_button.pack_forget()
+        if stop_button is not None:
+            stop_button.pack(side="right")
+            stop_button.config(
+                text="Остановить мониторинг",
+                state="normal",
+            )
+
+        # Restart each periodic loop exactly once.
+        self.update_metrics()
+        self.update_processes()
+        self.update_disk()
+        self.update_interface()
 
     def close(self):
         """Stop monitoring if needed, then close the application window."""
