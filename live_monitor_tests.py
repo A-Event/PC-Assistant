@@ -94,6 +94,70 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
             {"text": "Мониторинг остановлен", "state": "disabled"},
         )
 
+    def test_resume_monitoring_restarts_loops_and_swaps_buttons(self):
+        monitor = self.make_monitor()
+        monitor.running = False
+        monitor._monitoring_generation = 1
+        monitor._monitoring_after_jobs = {}
+        monitor.last_metrics_update = 0.0
+        monitor.last_process_update = 0.0
+        monitor.last_disk_update = 0.0
+        monitor.cpu_high_since = 10.0
+        monitor.cpu_high_streak = 5
+        monitor.ram_pressure_since = 10.0
+        monitor.ram_pressure_streak = 5
+
+        class FakeButton:
+            def __init__(self):
+                self.pack_forget_calls = 0
+                self.pack_calls = 0
+                self.config_values = None
+
+            def pack_forget(self):
+                self.pack_forget_calls += 1
+
+            def pack(self, **kwargs):
+                self.pack_calls += 1
+
+            def config(self, **kwargs):
+                self.config_values = kwargs
+
+        class FakeAnalyzer:
+            def __init__(self):
+                self.reset_calls = 0
+
+            def reset(self):
+                self.reset_calls += 1
+
+        monitor.resume_monitoring_button = FakeButton()
+        monitor.stop_monitoring_button = FakeButton()
+        monitor.trend_analyzer = FakeAnalyzer()
+        monitor.correlation_analyzer = FakeAnalyzer()
+        calls = []
+        monitor.update_metrics = lambda: calls.append("metrics")
+        monitor.update_processes = lambda: calls.append("processes")
+        monitor.update_disk = lambda: calls.append("disk")
+        monitor.update_interface = lambda: calls.append("interface")
+
+        with patch("pc_assistant.live_monitor.time.monotonic", return_value=123.0):
+            monitor.resume_monitoring()
+
+        self.assertTrue(monitor.running)
+        self.assertEqual(monitor._monitoring_generation, 2)
+        self.assertEqual(calls, ["metrics", "processes", "disk", "interface"])
+        self.assertEqual(monitor.resume_monitoring_button.pack_forget_calls, 1)
+        self.assertEqual(monitor.stop_monitoring_button.pack_calls, 1)
+        self.assertEqual(
+            monitor.stop_monitoring_button.config_values,
+            {"text": "Остановить мониторинг", "state": "normal"},
+        )
+        self.assertEqual(monitor.trend_analyzer.reset_calls, 1)
+        self.assertEqual(monitor.correlation_analyzer.reset_calls, 1)
+        self.assertIsNone(monitor.cpu_high_since)
+        self.assertEqual(monitor.cpu_high_streak, 0)
+        self.assertIsNone(monitor.ram_pressure_since)
+        self.assertEqual(monitor.ram_pressure_streak, 0)
+
     def test_close_stops_active_monitoring_before_destroying_window(self):
         monitor = self.make_monitor()
         monitor.running = True
