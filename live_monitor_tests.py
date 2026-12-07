@@ -43,6 +43,84 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
 
         return monitor
 
+    def test_stop_monitoring_keeps_window_open_and_marks_button_stopped(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+        monitor._scroll_update_job = None
+        monitor._pending_scroll_delta = 12.0
+        monitor._wheel_delta_remainder = 0.5
+
+        class FakeRoot:
+            def __init__(self):
+                self.destroy_calls = 0
+                self.cancelled = []
+
+            def after_cancel(self, job):
+                self.cancelled.append(job)
+
+            def destroy(self):
+                self.destroy_calls += 1
+
+        class FakeButton:
+            def __init__(self):
+                self.config_values = None
+
+            def config(self, **kwargs):
+                self.config_values = kwargs
+
+        class Resettable:
+            def __init__(self):
+                self.reset_calls = 0
+
+            def reset(self):
+                self.reset_calls += 1
+
+        monitor.root = FakeRoot()
+        monitor.stop_monitoring_button = FakeButton()
+        monitor.process_monitor = Resettable()
+        monitor.diagnostic_engine = Resettable()
+
+        monitor.stop_monitoring()
+
+        self.assertFalse(monitor.running)
+        self.assertEqual(monitor.root.destroy_calls, 0)
+        self.assertEqual(monitor.process_monitor.reset_calls, 1)
+        self.assertEqual(monitor.diagnostic_engine.reset_calls, 1)
+        self.assertEqual(monitor._pending_scroll_delta, 0.0)
+        self.assertEqual(monitor._wheel_delta_remainder, 0.0)
+        self.assertEqual(
+            monitor.stop_monitoring_button.config_values,
+            {"text": "Мониторинг остановлен", "state": "disabled"},
+        )
+
+    def test_close_stops_active_monitoring_before_destroying_window(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+
+        class FakeRoot:
+            def __init__(self):
+                self.destroy_calls = 0
+
+            def destroy(self):
+                self.destroy_calls += 1
+
+        root = FakeRoot()
+        monitor.root = root
+        stop_calls = []
+
+        def fake_stop_monitoring():
+            stop_calls.append(True)
+            monitor.running = False
+
+        monitor.stop_monitoring = fake_stop_monitoring
+
+        monitor.close()
+
+        self.assertEqual(stop_calls, [True])
+        self.assertFalse(monitor.running)
+        self.assertEqual(root.destroy_calls, 1)
+
     def test_sampling_gap_resets_continuity_and_stale_diagnoses(self):
         monitor = self.make_monitor()
         monitor.last_metrics_update = 100.0
