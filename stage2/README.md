@@ -59,7 +59,9 @@ system_patterns.py:
 
 history_integration.py reads compacted saved history and runs both long-term
 analytics modules. presentation.py creates conservative Russian summaries for
-the application interface.
+the application interface. Repeated pattern records with the same metric ID are
+deduplicated in each displayed time window; when statuses conflict, the
+strongest available result is retained.
 
 ## Application interface
 
