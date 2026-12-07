@@ -84,6 +84,37 @@ class LongTermPresentationTests(unittest.TestCase):
         self.assertIn("за 7 дней", text)
         self.assertIn("пока недостаточно истории", text)
 
+    def test_duplicate_stage2_patterns_are_rendered_once(self):
+        result = self.make_result()
+        repeated = {
+            "id": "high_cpu_usage",
+            "status": "recurring",
+            "confidence": "low",
+            "observations": 63,
+            "time_buckets": 4,
+        }
+        result["system_patterns"]["windows"]["7d"] = {
+            "status": "available",
+            "patterns": [
+                dict(repeated),
+                dict(repeated),
+                dict(repeated),
+                {
+                    "id": "high_cpu_usage",
+                    "status": "insufficient_data",
+                    "confidence": "none",
+                    "observations": 0,
+                    "time_buckets": 0,
+                },
+            ],
+        }
+
+        text = format_long_term_summary(result)
+        weekly_section = text.split("Повторяющиеся системные события за 7 дней:", 1)[1]
+        weekly_section = weekly_section.split("Процессы за 24 часа:", 1)[0]
+        self.assertEqual(weekly_section.count("Высокая загрузка CPU"), 1)
+        self.assertIn("63 наблюдений в 4 временных интервалах", weekly_section)
+
     def test_displays_process_cpu_and_memory_rankings(self):
         text = format_long_term_summary(self.make_result())
         self.assertIn("game.exe", text)
