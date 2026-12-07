@@ -281,7 +281,7 @@ class LiveMonitor:
 
         self.root.protocol(
             "WM_DELETE_WINDOW",
-            self.stop,
+            self.close,
         )
 
         self.update_metrics()
@@ -837,10 +837,10 @@ class LiveMonitor:
 
         self.uptime_label.pack(side="left")
 
-        tk.Button(
+        self.stop_monitoring_button = tk.Button(
             footer,
             text="Остановить мониторинг",
-            command=self.stop,
+            command=self.stop_monitoring,
             bg="#b83c48",
             fg="white",
             activebackground="#d34b58",
@@ -850,7 +850,8 @@ class LiveMonitor:
             pady=8,
             font=("Segoe UI", 10, "bold"),
             cursor="hand2",
-        ).pack(side="right")
+        )
+        self.stop_monitoring_button.pack(side="right")
 
     def on_explanation_style_changed(self, event=None):
         """Change only presentation; diagnostic profile and thresholds stay intact."""
@@ -2359,8 +2360,8 @@ class LiveMonitor:
     # ЗАВЕРШЕНИЕ
     # =====================================
 
-    def stop(self):
-
+    def stop_monitoring(self):
+        """Stop data collection while keeping the current window visible."""
         if not self.running:
             return
 
@@ -2384,6 +2385,23 @@ class LiveMonitor:
 
         self.process_monitor.reset()
         self.diagnostic_engine.reset()
+
+        # Keep the last measurements and event history visible so the user
+        # can inspect them after monitoring has stopped.
+        stop_button = getattr(self, "stop_monitoring_button", None)
+        if stop_button is not None:
+            try:
+                stop_button.config(
+                    text="Мониторинг остановлен",
+                    state="disabled",
+                )
+            except tk.TclError:
+                pass
+
+    def close(self):
+        """Stop monitoring if needed, then close the application window."""
+        if getattr(self, "running", False):
+            self.stop_monitoring()
 
         self.root.destroy()
 
