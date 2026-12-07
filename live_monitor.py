@@ -109,51 +109,47 @@ class LiveMonitor:
         # ОБЛАСТЬ ПРОКРУТКИ
         # =====================================
 
-        # Native Tk Canvas scrolling: Tk owns the viewport, scroll region,
-        # clipping and scrollbar position. The content frame is never moved
-        # manually with place_configure().
-        self.canvas = tk.Canvas(
+        # Keep the content in a clipped Frame viewport. This is the
+        # rendering path used by Beta75, which did not show the Canvas
+        # repaint artifacts reported in later builds.
+        self.viewport = tk.Frame(
             self.root,
             bg="#171b24",
             highlightthickness=0,
-            borderwidth=0,
-            yscrollincrement=16,
         )
-        self.canvas.pack(side="left", fill="both", expand=True)
+        self.viewport.pack(side="left", fill="both", expand=True)
 
         self.scrollbar = ttk.Scrollbar(
             self.root,
             orient="vertical",
-            command=self.canvas.yview,
+            command=self.scroll_content,
         )
         self.scrollbar.pack(side="right", fill="y")
-        self.canvas.configure(yscrollcommand=self.scrollbar.set)
 
         self.main_frame = tk.Frame(
-            self.canvas,
+            self.viewport,
             bg="#171b24",
         )
-        self._main_window = self.canvas.create_window(
-            (0, 0),
-            window=self.main_frame,
-            anchor="nw",
-        )
+        self.main_frame.place(x=0, y=0, relwidth=1)
 
         self._scroll_region_job = None
+        self._scroll_offset = 0.0
+        self._content_height = 0
+        self._viewport_height = 0
         self._last_content_size = None
         self._wheel_delta_remainder = 0.0
-        self._pending_wheel_steps = 0
+        self._pending_scroll_delta = 0.0
         self._scroll_update_job = None
 
         self.main_frame.bind(
             "<Configure>",
             self.update_scroll_region,
         )
-        self.canvas.bind(
+        self.viewport.bind(
             "<Configure>",
             self.resize_scroll_frame,
         )
-        self.canvas.bind_all(
+        self.viewport.bind_all(
             "<MouseWheel>",
             self.on_mousewheel,
         )
@@ -301,7 +297,7 @@ class LiveMonitor:
     # =====================================
 
     def update_scroll_region(self, event=None):
-        """Schedule native Canvas scroll-region recalculation after layout."""
+        """Schedule a size refresh after Tk has settled child-frame geometry."""
         if not getattr(self, "running", False):
             return
 
@@ -319,23 +315,30 @@ class LiveMonitor:
         )
 
     def _apply_scroll_region(self):
-        """Let Canvas recalculate its scroll bounds from actual child geometry."""
+        """Recalculate the clipped viewport's content and scrollbar bounds."""
         self._scroll_region_job = None
         if not getattr(self, "running", False):
             return
 
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self._content_height = max(
+            self.main_frame.winfo_reqheight(),
+            self.main_frame.winfo_height(),
+        )
+        self._viewport_height = max(0, self.viewport.winfo_height())
+        # A geometry refresh must not consume or replay queued wheel input.
+        # The pending movement is applied later against the current offset.
+        self._apply_scroll_offset(self._scroll_offset)
 
     def _flush_pending_scroll(self):
-        """Coalesce a burst of wheel events into one native Canvas movement."""
+        """Apply the latest wheel position once per scheduled render interval."""
         self._scroll_update_job = None
-        steps = getattr(self, "_pending_wheel_steps", 0)
-        self._pending_wheel_steps = 0
-        if steps:
-            self.canvas.yview_scroll(-steps * 3, "units")
+        delta = getattr(self, "_pending_scroll_delta", 0.0)
+        self._pending_scroll_delta = 0.0
+        if delta:
+            self._apply_scroll_offset(self._scroll_offset + delta)
 
     def _commit_pending_scroll(self):
-        """Apply queued wheel input before another scroll action."""
+        """Finish a queued wheel movement before another scroll control acts."""
         job = getattr(self, "_scroll_update_job", None)
         if job is not None:
             try:
@@ -345,23 +348,69 @@ class LiveMonitor:
             self._scroll_update_job = None
         self._flush_pending_scroll()
 
+    def _apply_scroll_offset(self, offset):
+        """Move the content frame inside its clipped parent viewport."""
+        maximum = max(
+            0.0,
+            float(self._content_height - self._viewport_height),
+        )
+        try:
+            requested = float(offset)
+        except (TypeError, ValueError, OverflowError):
+            requested = 0.0
+
+        self._scroll_offset = min(max(requested, 0.0), maximum)
+        self.main_frame.place_configure(y=-int(round(self._scroll_offset)))
+        self._update_scrollbar()
+
+    def _update_scrollbar(self):
+        content_height = max(0, int(self._content_height))
+        viewport_height = max(0, int(self._viewport_height))
+
+        if content_height <= 0 or viewport_height >= content_height:
+            self.scrollbar.set(0.0, 1.0)
+            return
+
+        first = self._scroll_offset / content_height
+        last = min(1.0, (self._scroll_offset + viewport_height) / content_height)
+        self.scrollbar.set(first, last)
+
     def scroll_content(self, *args):
-        """Compatibility wrapper around the Canvas native yview command."""
-        if args:
-            self._commit_pending_scroll()
-            self.canvas.yview(*args)
+        """Handle ttk.Scrollbar's moveto/scroll commands without a Canvas."""
+        if not args:
+            return
+
+        self._commit_pending_scroll()
+        command = str(args[0])
+        if command == "moveto" and len(args) >= 2:
+            try:
+                fraction = float(args[1])
+            except (TypeError, ValueError, OverflowError):
+                return
+            if not math.isfinite(fraction):
+                return
+            fraction = min(max(fraction, 0.0), 1.0)
+            maximum = max(0, self._content_height - self._viewport_height)
+            self._apply_scroll_offset(maximum * fraction)
+            return
+
+        if command == "scroll" and len(args) >= 3:
+            try:
+                amount = int(args[1])
+            except (TypeError, ValueError, OverflowError):
+                return
+            unit = 48 if str(args[2]) == "units" else max(
+                48,
+                self._viewport_height - 48,
+            )
+            self._apply_scroll_offset(self._scroll_offset + amount * unit)
 
     def resize_scroll_frame(self, event):
-        """Keep the embedded content exactly as wide as the Canvas viewport."""
-        if getattr(self, "_main_window", None) is not None:
-            self.canvas.itemconfigure(
-                self._main_window,
-                width=max(1, int(event.width)),
-            )
+        """Refresh viewport bounds when the visible parent changes size."""
         self.update_scroll_region()
 
     def on_mousewheel(self, event):
-        """Accumulate partial Windows wheel deltas and delegate movement to Tk."""
+        """Scroll by accumulated Windows wheel steps, preserving partial deltas."""
         try:
             delta = float(event.delta)
         except (AttributeError, TypeError, ValueError, OverflowError):
@@ -374,7 +423,15 @@ class LiveMonitor:
         steps = int(self._wheel_delta_remainder / 120)
         if steps:
             self._wheel_delta_remainder -= steps * 120
-            self._pending_wheel_steps += steps
+            # Keep queued input as a relative delta, not an absolute
+            # position that can become stale after a geometry refresh.
+            self._pending_scroll_delta = (
+                getattr(self, "_pending_scroll_delta", 0.0)
+                - steps * 48.0
+            )
+
+            # Coalesce bursts of wheel events into at most one frame move
+            # per ~16 ms instead of moving the whole widget for every event.
             if getattr(self, "_scroll_update_job", None) is None:
                 self._scroll_update_job = self.root.after(
                     16,
@@ -2368,7 +2425,7 @@ class LiveMonitor:
 
         self._scroll_region_job = None
         self._scroll_update_job = None
-        self._pending_wheel_steps = 0
+        self._pending_scroll_delta = 0.0
         self._wheel_delta_remainder = 0.0
 
         self.process_monitor.reset()
