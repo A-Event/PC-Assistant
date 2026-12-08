@@ -100,3 +100,10 @@ when nested panels change geometry. Configure events are observed throughout the
 content widget tree, so longer diagnostic and recommendation text cannot leave
 packed sections compressed inside the frame's previous height. This also keeps
 the scrollbar range synchronized with dynamically growing and shrinking panels.
+
+### Rapid scrollbar drag handling
+
+Scrollbar thumb movement is coalesced to the latest requested offset and applied
+at a frame-friendly interval. Programmatic thumb synchronization is suspended
+while dragging and restored on release. Pending wheel movement is committed
+before translating a thumb fraction, keeping wheel and drag input consistent.
