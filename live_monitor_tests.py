@@ -1355,13 +1355,31 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(len(monitor.root.callbacks), 1)
         self.assertEqual(monitor._scroll_region_job, "idle-job")
 
-    def test_repeated_scrollbar_drag_updates_content_without_stale_positions(self):
+    def test_repeated_scrollbar_drag_is_coalesced_and_keeps_latest_position(self):
         monitor = self.make_monitor()
         monitor._content_height = 3000
         monitor._viewport_height = 900
         monitor._scroll_offset = 0.0
         monitor._pending_scroll_delta = 0.0
         monitor._scroll_update_job = None
+        monitor._pending_scroll_offset = None
+        monitor._scrollbar_update_job = None
+        monitor._scrollbar_dragging = False
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = {}
+                self.cancelled = []
+                self.next_id = 0
+
+            def after(self, delay, callback):
+                self.next_id += 1
+                job_id = f"job-{self.next_id}"
+                self.callbacks[job_id] = callback
+                return job_id
+
+            def after_cancel(self, job_id):
+                self.cancelled.append(job_id)
 
         class FakeFrame:
             def __init__(self):
@@ -1371,23 +1389,89 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
                 self.positions.append(kwargs)
 
         class FakeScrollbar:
-            def set(self, first, last):
-                pass
+            def __init__(self):
+                self.positions = []
 
+            def set(self, first, last):
+                self.positions.append((first, last))
+
+        monitor.root = FakeRoot()
         monitor.main_frame = FakeFrame()
         monitor.scrollbar = FakeScrollbar()
 
-        # Simulate dragging the scrollbar thumb back and forth rapidly.
-        for fraction in (0.10, 0.35, 0.72, 0.94, 0.48, 0.08, 0.63):
+        monitor._on_scrollbar_press()
+        # Rapidly reverse direction several times before the next render.
+        fractions = (0.10, 0.35, 0.72, 0.94, 0.48, 0.08, 0.63)
+        for fraction in fractions:
             monitor.scroll_content("moveto", str(fraction))
+
+        self.assertEqual(len(monitor.main_frame.positions), 0)
+        self.assertEqual(len(monitor.root.callbacks), 1)
+        self.assertAlmostEqual(monitor._pending_scroll_offset, 2100 * 0.63)
+        # Do not feed thumb coordinates back while the pointer is dragging.
+        self.assertEqual(monitor.scrollbar.positions, [])
+
+        callback = next(iter(monitor.root.callbacks.values()))
+        callback()
 
         expected_offset = 2100 * 0.63
         self.assertAlmostEqual(monitor._scroll_offset, expected_offset)
         self.assertEqual(
-            monitor.main_frame.positions[-1],
-            {"y": -int(round(expected_offset))},
+            monitor.main_frame.positions,
+            [{"y": -int(round(expected_offset))}],
         )
-        self.assertEqual(len(monitor.main_frame.positions), 7)
+        self.assertEqual(monitor.scrollbar.positions, [])
+
+        monitor._on_scrollbar_release()
+        self.assertFalse(monitor._scrollbar_dragging)
+        self.assertEqual(len(monitor.scrollbar.positions), 1)
+
+    def test_scrollbar_drag_release_flushes_final_pending_position(self):
+        monitor = self.make_monitor()
+        monitor._content_height = 2000
+        monitor._viewport_height = 500
+        monitor._scroll_offset = 0.0
+        monitor._pending_scroll_offset = None
+        monitor._scrollbar_update_job = None
+        monitor._scrollbar_dragging = False
+
+        class FakeRoot:
+            def __init__(self):
+                self.callback = None
+                self.cancelled = []
+
+            def after(self, delay, callback):
+                self.callback = callback
+                return "drag-job"
+
+            def after_cancel(self, job_id):
+                self.cancelled.append(job_id)
+
+        class FakeFrame:
+            def __init__(self):
+                self.positions = []
+
+            def place_configure(self, **kwargs):
+                self.positions.append(kwargs)
+
+        class FakeScrollbar:
+            def __init__(self):
+                self.positions = []
+
+            def set(self, first, last):
+                self.positions.append((first, last))
+
+        monitor.root = FakeRoot()
+        monitor.main_frame = FakeFrame()
+        monitor.scrollbar = FakeScrollbar()
+        monitor._on_scrollbar_press()
+        monitor.scroll_content("moveto", "0.8")
+        monitor._on_scrollbar_release()
+
+        self.assertAlmostEqual(monitor._scroll_offset, 1200.0)
+        self.assertIsNone(monitor._pending_scroll_offset)
+        self.assertEqual(monitor.main_frame.positions, [{"y": -1200}])
+        self.assertEqual(len(monitor.scrollbar.positions), 1)
 
     def test_engine_receives_all_signal_sources(self):
         monitor = self.make_monitor()
