@@ -92,3 +92,11 @@ direction changes, repeated wheel input, and viewport resizing.
 ## Automated checks
 
 The GitHub Actions workflow runs the unittest suite, scenario tests, Python compile checks, package-import smoke checks, and a Windows PyInstaller build.
+
+### Dynamic panel sizing fix
+
+The monitoring content frame is explicitly resized to its latest requested height
+when nested panels change geometry. Configure events are observed throughout the
+content widget tree, so longer diagnostic and recommendation text cannot leave
+packed sections compressed inside the frame's previous height. This also keeps
+the scrollbar range synchronized with dynamically growing and shrinking panels.
