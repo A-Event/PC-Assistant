@@ -108,7 +108,3 @@ at a frame-friendly interval. Programmatic thumb synchronization is suspended
 while dragging and restored on release. Pending wheel movement is committed
 before translating a thumb fraction, keeping wheel and drag input consistent.
 
-
-## Stage 4 scenario lab
-
-The profile selection window includes a separate offline scenario lab for reviewing contextual recommendations. It uses synthetic inputs only: it does not inspect live processes, modify Windows settings, execute recommendations, or write feedback. Choose a scenario and run it to inspect the generated advice and its Stage 1/2/3 context.
