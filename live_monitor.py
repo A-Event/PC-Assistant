@@ -30,6 +30,7 @@ from pc_assistant.recommendations import build_recommendation_guidance
 from pc_assistant.system_correlations import SystemCorrelationAnalyzer
 from pc_assistant.system_info import get_system_drive, get_system_info
 from pc_assistant.user_profiles import get_profile_limits
+from pc_assistant.ui_layout import calculate_wraplength
 from pc_assistant.stage2.history_integration import analyze_saved_history
 from pc_assistant.stage2.presentation import format_long_term_summary
 from pc_assistant.stage3.load_context import classify_load_context
@@ -153,6 +154,7 @@ class LiveMonitor:
         self._pending_scroll_offset = None
         self._scrollbar_update_job = None
         self._scrollbar_dragging = False
+        self._responsive_wrap_labels = []
 
         self.main_frame.bind(
             "<Configure>",
@@ -161,6 +163,11 @@ class LiveMonitor:
         self.viewport.bind(
             "<Configure>",
             self.resize_scroll_frame,
+        )
+        self.viewport.bind(
+            "<Configure>",
+            self._update_responsive_wrap_lengths,
+            add="+",
         )
         self.viewport.bind_all(
             "<MouseWheel>",
@@ -672,9 +679,10 @@ class LiveMonitor:
             bg="#222938",
             justify="left",
             anchor="w",
-            wraplength=800,
+            wraplength=self._current_wraplength(),
         )
         self.stage2_analytics_label.pack(fill="x", pady=(5, 0))
+        self._register_responsive_wrap_label(self.stage2_analytics_label)
 
         # Индивидуальная аналитика третьего этапа
         stage3_frame = tk.Frame(
@@ -701,9 +709,10 @@ class LiveMonitor:
             bg="#222938",
             justify="left",
             anchor="w",
-            wraplength=800,
+            wraplength=self._current_wraplength(),
         )
         self.stage3_analytics_label.pack(fill="x", pady=(5, 0))
+        self._register_responsive_wrap_label(self.stage3_analytics_label)
 
         # Диагностика
 
@@ -770,13 +779,14 @@ class LiveMonitor:
             bg="#222938",
             justify="left",
             anchor="w",
-            wraplength=800,
+            wraplength=self._current_wraplength(),
         )
 
         self.diagnosis_label.pack(
             fill="x",
             pady=5,
         )
+        self._register_responsive_wrap_label(self.diagnosis_label)
 
         # Контекстные рекомендации четвёртого этапа
         stage4_frame = tk.Frame(
@@ -803,9 +813,10 @@ class LiveMonitor:
             bg="#222938",
             justify="left",
             anchor="w",
-            wraplength=800,
+            wraplength=self._current_wraplength(),
         )
         self.stage4_recommendation_label.pack(fill="x", pady=(5, 0))
+        self._register_responsive_wrap_label(self.stage4_recommendation_label)
 
         self.stage4_feedback_frame = tk.Frame(
             stage4_frame,
@@ -946,6 +957,32 @@ class LiveMonitor:
         # Every section can grow when live text is replaced. Track geometry
         # changes throughout the content tree, not only on the outer frame.
         self._bind_content_geometry_notifications()
+
+    def _current_wraplength(self):
+        """Return a readable text width for the current monitoring viewport."""
+        return calculate_wraplength(self.viewport.winfo_width())
+
+    def _register_responsive_wrap_label(self, widget):
+        """Track a long-text label so it follows the available window width."""
+        if widget not in self._responsive_wrap_labels:
+            self._responsive_wrap_labels.append(widget)
+        widget.configure(wraplength=self._current_wraplength())
+
+    def _update_responsive_wrap_lengths(self, event=None):
+        """Reflow explanatory text when the user resizes the window."""
+        width = getattr(event, "width", None)
+        wraplength = calculate_wraplength(
+            width if width is not None else self.viewport.winfo_width()
+        )
+        active = []
+        for widget in self._responsive_wrap_labels:
+            try:
+                if widget.winfo_exists():
+                    widget.configure(wraplength=wraplength)
+                    active.append(widget)
+            except tk.TclError:
+                continue
+        self._responsive_wrap_labels = active
 
     def _bind_content_geometry_notifications(self, widget=None):
         """Schedule scroll sizing when any content section changes geometry."""
@@ -2047,7 +2084,7 @@ class LiveMonitor:
                 bg="#222938",
                 justify="left",
                 anchor="w",
-                wraplength=800,
+                wraplength=self._current_wraplength(),
             ).pack(fill="x", pady=(2, 4))
             tk.Label(
                 frame,
@@ -2059,7 +2096,7 @@ class LiveMonitor:
                 bg="#222938",
                 justify="left",
                 anchor="w",
-                wraplength=800,
+                wraplength=self._current_wraplength(),
             ).pack(fill="x", pady=(2, 2))
             self._stage4_feedback_signature = signature
             return
@@ -2075,7 +2112,7 @@ class LiveMonitor:
             bg="#222938",
             justify="left",
             anchor="w",
-            wraplength=800,
+            wraplength=self._current_wraplength(),
         ).pack(fill="x", pady=(2, 6))
 
         helpfulness_options = (
@@ -2116,7 +2153,7 @@ class LiveMonitor:
                 bg="#1c2330",
                 justify="left",
                 anchor="w",
-                wraplength=780,
+                wraplength=self._current_wraplength(),
             ).pack(fill="x", pady=(0, 3))
 
             helpful_row = tk.Frame(card, bg="#1c2330")
@@ -2212,7 +2249,7 @@ class LiveMonitor:
             bg="#222938",
             justify="left",
             anchor="w",
-            wraplength=800,
+            wraplength=self._current_wraplength(),
         ).pack(fill="x", pady=(4, 2))
 
         tk.Label(
@@ -2225,7 +2262,7 @@ class LiveMonitor:
             bg="#222938",
             justify="left",
             anchor="w",
-            wraplength=800,
+            wraplength=self._current_wraplength(),
         ).pack(fill="x", pady=(2, 2))
 
         self._stage4_feedback_signature = signature
