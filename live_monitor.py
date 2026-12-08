@@ -455,6 +455,9 @@ class LiveMonitor:
             if not math.isfinite(fraction):
                 return
             fraction = min(max(fraction, 0.0), 1.0)
+            # Apply any pending wheel movement before translating the thumb
+            # fraction into an absolute content offset.
+            self._commit_pending_wheel_scroll()
             maximum = max(0, self._content_height - self._viewport_height)
             # Scrollbar drag events can arrive much faster than Tk can
             # repaint a tall widget tree. Coalesce them and apply only the
