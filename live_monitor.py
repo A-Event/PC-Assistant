@@ -969,13 +969,30 @@ class LiveMonitor:
         widget.configure(wraplength=self._current_wraplength())
 
     def _update_responsive_wrap_lengths(self, event=None):
-        """Reflow explanatory text when the user resizes the window."""
+        """Reflow all long-text labels, including dynamically rendered feedback."""
         width = getattr(event, "width", None)
         wraplength = calculate_wraplength(
             width if width is not None else self.viewport.winfo_width()
         )
+
+        widgets = set(self._responsive_wrap_labels)
+        pending = [self.main_frame]
+        while pending:
+            parent = pending.pop()
+            try:
+                children = parent.winfo_children()
+            except tk.TclError:
+                continue
+            for child in children:
+                pending.append(child)
+                try:
+                    if "wraplength" in child.keys():
+                        widgets.add(child)
+                except (AttributeError, tk.TclError):
+                    continue
+
         active = []
-        for widget in self._responsive_wrap_labels:
+        for widget in widgets:
             try:
                 if widget.winfo_exists():
                     widget.configure(wraplength=wraplength)
