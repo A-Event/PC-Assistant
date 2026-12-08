@@ -1,5 +1,7 @@
 """Small, testable layout helpers for the desktop interface."""
 
+import math
+
 
 def calculate_wraplength(
     viewport_width,
@@ -16,7 +18,7 @@ def calculate_wraplength(
     except (TypeError, ValueError, OverflowError):
         return 320
 
-    if width != width or width in (float("inf"), float("-inf")):
+    if not math.isfinite(width) or not math.isfinite(padding):
         return lower
     if padding < 0 or lower < 1 or upper < lower:
         return lower
