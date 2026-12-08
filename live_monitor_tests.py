@@ -1260,6 +1260,82 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor._scroll_offset, 300.0)
         self.assertEqual(monitor.main_frame.positions, [])
 
+    def test_scroll_region_expands_placed_frame_to_dynamic_content_height(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+        monitor._scroll_offset = 0.0
+
+        class FakeRoot:
+            def after_idle(self, callback):
+                self.callback = callback
+                return "idle-job"
+
+        class FakeFrame:
+            def __init__(self):
+                self.place_calls = []
+
+            def winfo_reqheight(self):
+                return 2600
+
+            def winfo_height(self):
+                return 900
+
+            def place_configure(self, **kwargs):
+                self.place_calls.append(kwargs)
+
+        class FakeViewport:
+            def winfo_height(self):
+                return 900
+
+        class FakeScrollbar:
+            def __init__(self):
+                self.positions = []
+
+            def set(self, first, last):
+                self.positions.append((first, last))
+
+        monitor.root = FakeRoot()
+        monitor.main_frame = FakeFrame()
+        monitor.viewport = FakeViewport()
+        monitor.scrollbar = FakeScrollbar()
+
+        monitor._apply_scroll_region()
+
+        self.assertEqual(monitor._content_height, 2600)
+        self.assertIn({"height": 2600}, monitor.main_frame.place_calls)
+        self.assertIn({"y": 0}, monitor.main_frame.place_calls)
+        self.assertEqual(monitor._viewport_height, 900)
+
+    def test_content_geometry_binding_covers_nested_panels(self):
+        monitor = self.make_monitor()
+
+        class FakeWidget:
+            def __init__(self, children=()):
+                self.children = list(children)
+                self.bindings = []
+
+            def bind(self, sequence, callback, add=None):
+                self.bindings.append((sequence, callback, add))
+
+            def winfo_children(self):
+                return self.children
+
+        nested = FakeWidget()
+        child = FakeWidget([nested])
+        monitor.main_frame = FakeWidget([child])
+
+        monitor._bind_content_geometry_notifications()
+
+        self.assertEqual(len(monitor.main_frame.bindings), 1)
+        self.assertEqual(len(child.bindings), 1)
+        self.assertEqual(len(nested.bindings), 1)
+        self.assertTrue(all(
+            binding[0] == "<Configure>"
+            for widget in (monitor.main_frame, child, nested)
+            for binding in widget.bindings
+        ))
+
     def test_resize_scroll_frame_schedules_metrics_refresh(self):
         monitor = self.make_monitor()
         monitor.running = True
