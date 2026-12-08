@@ -320,11 +320,19 @@ class LiveMonitor:
         if not getattr(self, "running", False):
             return
 
+        # A Frame managed by place does not automatically adopt a larger
+        # requested height when its packed children grow. If we only update
+        # the scrollbar range, pack starts squeezing the children into the
+        # old frame height and sections visually overlap. Explicitly resize
+        # the content frame to its current requested height after Tk settles
+        # the child geometry.
         self._content_height = max(
-            self.main_frame.winfo_reqheight(),
-            self.main_frame.winfo_height(),
+            1,
+            int(self.main_frame.winfo_reqheight()),
         )
         self._viewport_height = max(0, self.viewport.winfo_height())
+        self.main_frame.place_configure(height=self._content_height)
+
         # A geometry refresh must not consume or replay queued wheel input.
         # The pending movement is applied later against the current offset.
         self._apply_scroll_offset(self._scroll_offset)
@@ -870,6 +878,32 @@ class LiveMonitor:
             font=("Segoe UI", 10, "bold"),
             cursor="hand2",
         )
+
+        # Every section can grow when live text is replaced. Track geometry
+        # changes throughout the content tree, not only on the outer frame.
+        self._bind_content_geometry_notifications()
+
+    def _bind_content_geometry_notifications(self, widget=None):
+        """Schedule scroll sizing when any content section changes geometry."""
+        if widget is None:
+            widget = self.main_frame
+
+        try:
+            widget.bind(
+                "<Configure>",
+                self.update_scroll_region,
+                add="+",
+            )
+        except (AttributeError, tk.TclError):
+            pass
+
+        try:
+            children = widget.winfo_children()
+        except (AttributeError, tk.TclError):
+            children = ()
+
+        for child in children:
+            self._bind_content_geometry_notifications(child)
 
     def on_explanation_style_changed(self, event=None):
         """Change only presentation; diagnostic profile and thresholds stay intact."""
