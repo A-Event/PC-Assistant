@@ -125,6 +125,16 @@ class LiveMonitor:
             command=self.scroll_content,
         )
         self.scrollbar.pack(side="right", fill="y")
+        self.scrollbar.bind(
+            "<ButtonPress-1>",
+            self._on_scrollbar_press,
+            add="+",
+        )
+        self.scrollbar.bind(
+            "<ButtonRelease-1>",
+            self._on_scrollbar_release,
+            add="+",
+        )
 
         self.main_frame = tk.Frame(
             self.viewport,
@@ -140,6 +150,9 @@ class LiveMonitor:
         self._wheel_delta_remainder = 0.0
         self._pending_scroll_delta = 0.0
         self._scroll_update_job = None
+        self._pending_scroll_offset = None
+        self._scrollbar_update_job = None
+        self._scrollbar_dragging = False
 
         self.main_frame.bind(
             "<Configure>",
@@ -346,7 +359,8 @@ class LiveMonitor:
             self._apply_scroll_offset(self._scroll_offset + delta)
 
     def _commit_pending_scroll(self):
-        """Finish a queued wheel movement before another scroll control acts."""
+        """Finish queued drag and wheel movement before another scroll action."""
+        self._flush_pending_scrollbar_move()
         job = getattr(self, "_scroll_update_job", None)
         if job is not None:
             try:
@@ -375,6 +389,12 @@ class LiveMonitor:
         content_height = max(0, int(self._content_height))
         viewport_height = max(0, int(self._viewport_height))
 
+        # Do not call ttk.Scrollbar.set() while the user is dragging its
+        # thumb. Repositioning the thumb from inside its own command callback
+        # can fight pointer tracking and produce stale/repeated redraws.
+        if getattr(self, "_scrollbar_dragging", False):
+            return
+
         if content_height <= 0 or viewport_height >= content_height:
             self.scrollbar.set(0.0, 1.0)
             return
@@ -383,12 +403,45 @@ class LiveMonitor:
         last = min(1.0, (self._scroll_offset + viewport_height) / content_height)
         self.scrollbar.set(first, last)
 
+    def _on_scrollbar_press(self, event=None):
+        """Suspend programmatic thumb updates for the duration of a drag."""
+        self._scrollbar_dragging = True
+
+    def _on_scrollbar_release(self, event=None):
+        """Apply the final drag position and synchronize the thumb once."""
+        self._flush_pending_scrollbar_move()
+        self._scrollbar_dragging = False
+        self._update_scrollbar()
+
+    def _schedule_scrollbar_move(self, offset):
+        """Keep only the newest thumb position and render at most ~60 FPS."""
+        self._pending_scroll_offset = float(offset)
+        if self._scrollbar_update_job is None:
+            self._scrollbar_update_job = self.root.after(
+                16,
+                self._flush_pending_scrollbar_move,
+            )
+
+    def _flush_pending_scrollbar_move(self):
+        """Apply the latest queued absolute position from scrollbar dragging."""
+        job = getattr(self, "_scrollbar_update_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except (tk.TclError, AttributeError):
+                pass
+            self._scrollbar_update_job = None
+
+        offset = getattr(self, "_pending_scroll_offset", None)
+        self._pending_scroll_offset = None
+        if offset is not None:
+            self._apply_scroll_offset(offset)
+
     def scroll_content(self, *args):
         """Handle ttk.Scrollbar's moveto/scroll commands without a Canvas."""
         if not args:
             return
 
-        self._commit_pending_scroll()
         command = str(args[0])
         if command == "moveto" and len(args) >= 2:
             try:
@@ -399,8 +452,23 @@ class LiveMonitor:
                 return
             fraction = min(max(fraction, 0.0), 1.0)
             maximum = max(0, self._content_height - self._viewport_height)
-            self._apply_scroll_offset(maximum * fraction)
+            # Scrollbar drag events can arrive much faster than Tk can
+            # repaint a tall widget tree. Coalesce them and apply only the
+            # newest absolute position once per frame.
+            self._schedule_scrollbar_move(maximum * fraction)
             return
+
+        self._commit_pending_scroll()
+        if command == "scroll" and len(args) >= 3:
+            try:
+                amount = int(args[1])
+            except (TypeError, ValueError, OverflowError):
+                return
+            unit = 48 if str(args[2]) == "units" else max(
+                48,
+                self._viewport_height - 48,
+            )
+            self._apply_scroll_offset(self._scroll_offset + amount * unit)
 
         if command == "scroll" and len(args) >= 3:
             try:
@@ -2449,6 +2517,7 @@ class LiveMonitor:
         pending_jobs = (
             getattr(self, "_scroll_region_job", None),
             getattr(self, "_scroll_update_job", None),
+            getattr(self, "_scrollbar_update_job", None),
         )
         for pending_job in pending_jobs:
             if pending_job is not None:
@@ -2459,6 +2528,9 @@ class LiveMonitor:
 
         self._scroll_region_job = None
         self._scroll_update_job = None
+        self._scrollbar_update_job = None
+        self._pending_scroll_offset = None
+        self._scrollbar_dragging = False
         self._pending_scroll_delta = 0.0
         self._wheel_delta_remainder = 0.0
 
