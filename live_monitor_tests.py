@@ -961,6 +961,17 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
             def place_configure(self, **kwargs):
                 self.positions.append(kwargs)
 
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = {}
+
+            def after(self, delay, callback):
+                self.callbacks["drag"] = callback
+                return "drag-job"
+
+            def after_cancel(self, job):
+                self.callbacks.pop("drag", None)
+
         class FakeScrollbar:
             def __init__(self):
                 self.positions = []
@@ -968,6 +979,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
             def set(self, first, last):
                 self.positions.append((first, last))
 
+        monitor.root = FakeRoot()
         monitor.main_frame = FakeFrame()
         monitor.scrollbar = FakeScrollbar()
 
@@ -976,6 +988,8 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor.main_frame.positions[-1], {"y": -96})
 
         monitor.scroll_content("moveto", "0.5")
+        self.assertEqual(monitor._scroll_offset, 96)
+        monitor.root.callbacks["drag"]()
         self.assertEqual(monitor._scroll_offset, 750)
         self.assertEqual(monitor.main_frame.positions[-1], {"y": -750})
 
@@ -1091,9 +1105,14 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         class FakeRoot:
             def __init__(self):
                 self.cancelled = []
+                self.callbacks = {}
 
             def after_cancel(self, job):
                 self.cancelled.append(job)
+
+            def after(self, delay, callback):
+                self.callbacks["drag"] = callback
+                return "drag-job"
 
         class FakeFrame:
             def __init__(self):
@@ -1113,9 +1132,11 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor.scroll_content("moveto", "0.5")
 
         self.assertEqual(monitor.root.cancelled, ["scroll-job"])
-        self.assertEqual(monitor._scroll_offset, 750.0)
+        self.assertEqual(monitor._scroll_offset, 852.0)
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
         self.assertIsNone(monitor._scroll_update_job)
+        monitor.root.callbacks["drag"]()
+        self.assertEqual(monitor._scroll_offset, 750.0)
         self.assertEqual(monitor.main_frame.positions[-1], {"y": -750})
 
     def test_geometry_refresh_does_not_consume_pending_wheel_delta(self):
