@@ -17,6 +17,7 @@ diagnostics, long-term history analysis, and device-specific context.
   for low, moderate, and high load. It describes differences from the device's
   history but does not diagnose hardware faults or change Stage 1 warnings.
 - **Stage 4 — contextual recommendations:** ranks non-destructive, user-controlled next steps using active Stage 1 findings, fresh process observations, Stage 2 recurring patterns, and Stage 3 personal context. It never executes actions or changes diagnostic severity.
+- **Stage 5 — interface and usability polish:** improves responsive layout, readability, navigation, and interaction without changing diagnostic behavior.
 
 ## Design boundaries
 
@@ -108,3 +109,14 @@ at a frame-friendly interval. Programmatic thumb synchronization is suspended
 while dragging and restored on release. Pending wheel movement is committed
 before translating a thumb fraction, keeping wheel and drag input consistent.
 
+
+## Stage 5 progress
+
+The first Stage 5 improvement makes long diagnostic explanations, historical summaries,
+individual-device context, and recommendations adapt their text width to the actual
+monitoring window. Resizing the window now recalculates those text widths, while the
+existing clipped-frame scrolling implementation remains unchanged. The pure layout
+calculation has dedicated unit tests.
+
+The former Stage 4 scenario lab was a development-only verification tool. It has been
+removed from the application and repository after the Stage 4 behavior was checked.
