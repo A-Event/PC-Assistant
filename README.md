@@ -79,6 +79,16 @@ python -m PyInstaller --noconfirm ".\pc_assistant\PC Assistant.spec"
 
 The executable is written to `dist\PC Assistant.exe`.
 
+## Interface scrolling
+
+The monitoring window uses a clipped Frame viewport with a separately managed
+vertical scrollbar. The content frame remains in its normal Tk geometry; scroll
+input updates its viewport offset, while resize events recalculate the content
+width and scroll bounds. This rendering path is retained from the earlier
+Beta75 build after Canvas-based scrolling reproduced repaint artifacts on the
+target Windows system. Automated tests cover rapid scrollbar-thumb movement,
+direction changes, repeated wheel input, and viewport resizing.
+
 ## Automated checks
 
 The GitHub Actions workflow runs the unittest suite, scenario tests, Python compile checks, package-import smoke checks, and a Windows PyInstaller build.
