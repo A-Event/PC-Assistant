@@ -1,10 +1,8 @@
-
 import tkinter as tk
 from tkinter import ttk
 
 from pc_assistant.user_profiles import PROFILES
 from pc_assistant.live_monitor import run_live_monitor
-from pc_assistant.stage4.scenario_lab import open_stage4_scenario_lab
 
 
 # =====================================
@@ -142,21 +140,6 @@ class ProfileSelector:
             fill="x",
             pady=(10, 20)
         )
-
-        tk.Button(
-            footer,
-            text="Лаборатория рекомендаций (проверка этапа 4)",
-            command=lambda: open_stage4_scenario_lab(self.root),
-            font=("Segoe UI", 9, "bold"),
-            bg="#26384e",
-            fg=TEXT,
-            activebackground="#34516f",
-            activeforeground=TEXT,
-            relief="flat",
-            padx=14,
-            pady=8,
-            cursor="hand2"
-        ).pack(pady=(0, 10))
 
         tk.Label(
             footer,
