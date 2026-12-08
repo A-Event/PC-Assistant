@@ -358,9 +358,8 @@ class LiveMonitor:
         if delta:
             self._apply_scroll_offset(self._scroll_offset + delta)
 
-    def _commit_pending_scroll(self):
-        """Finish queued drag and wheel movement before another scroll action."""
-        self._flush_pending_scrollbar_move()
+    def _commit_pending_wheel_scroll(self):
+        """Apply queued wheel input before processing another scroll command."""
         job = getattr(self, "_scroll_update_job", None)
         if job is not None:
             try:
@@ -369,6 +368,11 @@ class LiveMonitor:
                 pass
             self._scroll_update_job = None
         self._flush_pending_scroll()
+
+    def _commit_pending_scroll(self):
+        """Finish queued drag and wheel movement before another scroll action."""
+        self._flush_pending_scrollbar_move()
+        self._commit_pending_wheel_scroll()
 
     def _apply_scroll_offset(self, offset):
         """Move the content frame inside its clipped parent viewport."""
@@ -458,7 +462,7 @@ class LiveMonitor:
             self._schedule_scrollbar_move(maximum * fraction)
             return
 
-        self._commit_pending_scroll()
+        self._commit_pending_wheel_scroll()
         if command == "scroll" and len(args) >= 3:
             try:
                 amount = int(args[1])
