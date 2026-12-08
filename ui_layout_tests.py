@@ -23,6 +23,10 @@ class ResponsiveWraplengthTests(unittest.TestCase):
     def test_invalid_dimensions_fall_back_safely(self):
         self.assertEqual(calculate_wraplength("not-a-number"), 320)
         self.assertEqual(calculate_wraplength(float("nan")), 320)
+        self.assertEqual(
+            calculate_wraplength(900, horizontal_padding=float("inf")),
+            320,
+        )
 
     def test_invalid_bounds_fall_back_safely(self):
         self.assertEqual(
