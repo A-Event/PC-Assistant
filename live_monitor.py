@@ -420,7 +420,7 @@ class LiveMonitor:
     def _schedule_scrollbar_move(self, offset):
         """Keep only the newest thumb position and render at most ~60 FPS."""
         self._pending_scroll_offset = float(offset)
-        if self._scrollbar_update_job is None:
+        if getattr(self, "_scrollbar_update_job", None) is None:
             self._scrollbar_update_job = self.root.after(
                 16,
                 self._flush_pending_scrollbar_move,
@@ -463,17 +463,6 @@ class LiveMonitor:
             return
 
         self._commit_pending_wheel_scroll()
-        if command == "scroll" and len(args) >= 3:
-            try:
-                amount = int(args[1])
-            except (TypeError, ValueError, OverflowError):
-                return
-            unit = 48 if str(args[2]) == "units" else max(
-                48,
-                self._viewport_height - 48,
-            )
-            self._apply_scroll_offset(self._scroll_offset + amount * unit)
-
         if command == "scroll" and len(args) >= 3:
             try:
                 amount = int(args[1])
