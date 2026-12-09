@@ -25,3 +25,16 @@ def calculate_wraplength(
 
     available = int(width - padding)
     return max(lower, min(upper, available))
+
+
+def calculate_section_offset(section_top, top_padding=8):
+    """Return a safe non-negative scroll offset for a section anchor."""
+    try:
+        top = float(section_top)
+        padding = float(top_padding)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+    if not math.isfinite(top) or not math.isfinite(padding):
+        return 0
+    return max(0, int(top - max(0, padding)))
