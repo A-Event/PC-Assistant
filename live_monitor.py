@@ -33,6 +33,7 @@ from pc_assistant.user_profiles import get_profile_limits
 from pc_assistant.ui_layout import (
     calculate_section_offset,
     calculate_wraplength,
+    format_process_snapshot,
 )
 from pc_assistant.stage2.history_integration import analyze_saved_history
 from pc_assistant.stage2.presentation import format_long_term_summary
@@ -2601,16 +2602,23 @@ class LiveMonitor:
         self.poll_stage3_analytics_result()
         self.refresh_stage3_analytics()
 
-        ram_text = "\n".join(
-            f"{item['name'][:22]:22} "
-            f"{item['memory_mb']:8.1f} МБ"
-            for item in self.by_ram
+        process_display_time = time.monotonic()
+        ram_text = format_process_snapshot(
+            self.by_ram,
+            "memory_mb",
+            "МБ",
+            self.last_process_update,
+            process_display_time,
+            PROCESS_DATA_MAX_AGE,
         )
 
-        cpu_text = "\n".join(
-            f"{item['name'][:22]:22} "
-            f"{item['cpu_percent']:6.1f}%"
-            for item in self.by_cpu
+        cpu_text = format_process_snapshot(
+            self.by_cpu,
+            "cpu_percent",
+            "%",
+            self.last_process_update,
+            process_display_time,
+            PROCESS_DATA_MAX_AGE,
         )
 
         self.ram_processes.config(
