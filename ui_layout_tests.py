@@ -3,6 +3,7 @@ import unittest
 from pc_assistant.ui_layout import (
     calculate_section_offset,
     calculate_wraplength,
+    format_process_snapshot,
 )
 
 
@@ -44,6 +45,45 @@ class ResponsiveWraplengthTests(unittest.TestCase):
     def test_section_navigation_offset_handles_invalid_values(self):
         self.assertEqual(calculate_section_offset("unknown"), 0)
         self.assertEqual(calculate_section_offset(float("inf")), 0)
+
+    def test_process_snapshot_waiting_for_first_update(self):
+        self.assertEqual(
+            format_process_snapshot([], "cpu_percent", "%", 0, 10),
+            "Ожидание первого списка процессов...",
+        )
+
+    def test_process_snapshot_reports_stale_data(self):
+        self.assertIn(
+            "устарели",
+            format_process_snapshot([], "cpu_percent", "%", 5, 10),
+        )
+
+    def test_process_snapshot_reports_empty_current_list(self):
+        self.assertEqual(
+            format_process_snapshot([], "cpu_percent", "%", 9, 10),
+            "Нет процессов для отображения.",
+        )
+
+    def test_process_snapshot_formats_current_items(self):
+        result = format_process_snapshot(
+            [{"name": "python.exe", "cpu_percent": 12.5}],
+            "cpu_percent",
+            "%",
+            9,
+            10,
+        )
+        self.assertIn("python.exe", result)
+        self.assertIn("12.5 %", result)
+
+    def test_process_snapshot_skips_invalid_measurements(self):
+        result = format_process_snapshot(
+            [{"name": "bad.exe", "cpu_percent": float("nan")}],
+            "cpu_percent",
+            "%",
+            9,
+            10,
+        )
+        self.assertEqual(result, "Нет корректных данных о процессах.")
 
 
 if __name__ == "__main__":
