@@ -1387,7 +1387,6 @@ class LiveMonitor:
         )
 
         bar.pack(fill="x", pady=(7, 0))
-        bar.configure(length=400)
 
         return label, bar
 
