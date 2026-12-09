@@ -560,7 +560,41 @@ class LiveMonitor:
             font=("Segoe UI", 10),
             fg="#9ba7ba",
             bg="#171b24",
-        ).pack(pady=(0, 15))
+        ).pack(pady=(0, 10))
+
+        # Быстрая навигация по длинному экрану мониторинга.
+        navigation = tk.Frame(
+            self.main_frame,
+            bg="#171b24",
+        )
+        navigation.pack(fill="x", padx=20, pady=(0, 12))
+
+        self.navigation_targets = {}
+        navigation_items = (
+            ("Состояние", "metrics"),
+            ("Диагностика", "diagnostics"),
+            ("Рекомендации", "recommendations"),
+            ("Процессы", "processes"),
+            ("События", "events"),
+        )
+        for column, (label, target) in enumerate(navigation_items):
+            button = tk.Button(
+                navigation,
+                text=label,
+                command=lambda key=target: self.scroll_to_section(key),
+                font=("Segoe UI", 9, "bold"),
+                bg="#26364b",
+                fg="#dce8f7",
+                activebackground="#365273",
+                activeforeground="white",
+                relief="flat",
+                padx=10,
+                pady=6,
+                cursor="hand2",
+                takefocus=True,
+            )
+            button.grid(row=0, column=column, padx=3, sticky="ew")
+            navigation.grid_columnconfigure(column, weight=1)
 
         metrics = tk.Frame(
             self.main_frame,
@@ -570,6 +604,7 @@ class LiveMonitor:
         )
 
         metrics.pack(fill="x", padx=20)
+        self.navigation_targets["metrics"] = metrics
 
         self.cpu_label = self.create_metric(
             metrics,
@@ -728,6 +763,7 @@ class LiveMonitor:
             padx=20,
             pady=5,
         )
+        self.navigation_targets["diagnostics"] = diagnosis_frame
 
         diagnosis_header = tk.Frame(
             diagnosis_frame,
@@ -796,6 +832,7 @@ class LiveMonitor:
             pady=10,
         )
         stage4_frame.pack(fill="x", padx=20, pady=5)
+        self.navigation_targets["recommendations"] = stage4_frame
 
         tk.Label(
             stage4_frame,
@@ -841,6 +878,7 @@ class LiveMonitor:
             padx=20,
             pady=5,
         )
+        self.navigation_targets["processes"] = processes
 
         tk.Label(
             processes,
@@ -876,6 +914,7 @@ class LiveMonitor:
             padx=20,
             pady=5,
         )
+        self.navigation_targets["events"] = events_frame
 
         tk.Label(
             events_frame,
@@ -957,6 +996,22 @@ class LiveMonitor:
         # Every section can grow when live text is replaced. Track geometry
         # changes throughout the content tree, not only on the outer frame.
         self._bind_content_geometry_notifications()
+
+    def scroll_to_section(self, section):
+        """Scroll to a named section without disturbing pending user input."""
+        target = getattr(self, "navigation_targets", {}).get(section)
+        if target is None:
+            return
+
+        try:
+            if not target.winfo_exists():
+                return
+            self.root.update_idletasks()
+            self._commit_pending_scroll()
+            target_top = target.winfo_y()
+            self._apply_scroll_offset(target_top - 8)
+        except (tk.TclError, AttributeError):
+            return
 
     def _current_wraplength(self):
         """Return a readable text width for the current monitoring viewport."""
