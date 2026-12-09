@@ -132,3 +132,13 @@ The offset calculation is isolated and covered by unit tests.
 The footer also shows whether monitoring is currently active or paused. This status
 changes together with the Stop/Resume controls, while the last collected values remain
 visible during a pause.
+
+### Visual hierarchy
+
+The live CPU and RAM readings now use stronger typography, with a dedicated
+resource heading and clearer spacing around their progress bars. Disk and
+available-memory details sit in a compact secondary information panel. The
+diagnostics and recommendation panels receive subtle borders so the primary
+decision-making areas are easier to distinguish from historical and device
+context. These are presentation-only changes: diagnostic rules, thresholds,
+confidence, and recommendation selection are unchanged.
