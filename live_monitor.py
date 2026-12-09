@@ -30,7 +30,10 @@ from pc_assistant.recommendations import build_recommendation_guidance
 from pc_assistant.system_correlations import SystemCorrelationAnalyzer
 from pc_assistant.system_info import get_system_drive, get_system_info
 from pc_assistant.user_profiles import get_profile_limits
-from pc_assistant.ui_layout import calculate_wraplength
+from pc_assistant.ui_layout import (
+    calculate_section_offset,
+    calculate_wraplength,
+)
 from pc_assistant.stage2.history_integration import analyze_saved_history
 from pc_assistant.stage2.presentation import format_long_term_summary
 from pc_assistant.stage3.load_context import classify_load_context
@@ -1009,7 +1012,7 @@ class LiveMonitor:
             self.root.update_idletasks()
             self._commit_pending_scroll()
             target_top = target.winfo_y()
-            self._apply_scroll_offset(target_top - 8)
+            self._apply_scroll_offset(calculate_section_offset(target_top))
         except (tk.TclError, AttributeError):
             return
 
