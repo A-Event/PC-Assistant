@@ -609,6 +609,14 @@ class LiveMonitor:
         metrics.pack(fill="x", padx=20)
         self.navigation_targets["metrics"] = metrics
 
+        tk.Label(
+            metrics,
+            text="ТЕКУЩАЯ НАГРУЗКА",
+            font=("Segoe UI", 10, "bold"),
+            fg="#8fbfff",
+            bg="#222938",
+        ).pack(anchor="w", pady=(0, 5))
+
         self.cpu_label = self.create_metric(
             metrics,
             "CPU",
@@ -624,16 +632,19 @@ class LiveMonitor:
         self.disk_label = tk.Label(
             self.main_frame,
             text="",
-            font=("Segoe UI", 11),
-            fg="white",
-            bg="#171b24",
+            font=("Segoe UI", 10),
+            fg="#cbd5e1",
+            bg="#222938",
             justify="left",
+            anchor="w",
+            padx=15,
+            pady=10,
         )
 
         self.disk_label.pack(
-            anchor="w",
-            padx=30,
-            pady=12,
+            fill="x",
+            padx=20,
+            pady=(8, 5),
         )
 
         # Индивидуальный профиль устройства
@@ -759,6 +770,9 @@ class LiveMonitor:
             bg="#222938",
             padx=15,
             pady=12,
+            highlightthickness=1,
+            highlightbackground="#5479a5",
+            highlightcolor="#5479a5",
         )
 
         diagnosis_frame.pack(
@@ -833,6 +847,9 @@ class LiveMonitor:
             bg="#222938",
             padx=15,
             pady=10,
+            highlightthickness=1,
+            highlightbackground="#344d6a",
+            highlightcolor="#344d6a",
         )
         stage4_frame.pack(fill="x", padx=20, pady=5)
         self.navigation_targets["recommendations"] = stage4_frame
@@ -1356,7 +1373,7 @@ class LiveMonitor:
         label = tk.Label(
             frame,
             text=f"{name}: 0.0%",
-            font=("Segoe UI", 12, "bold"),
+            font=("Segoe UI", 16, "bold"),
             fg="white",
             bg="#222938",
         )
@@ -1369,7 +1386,8 @@ class LiveMonitor:
             style=style_name,
         )
 
-        bar.pack(fill="x", pady=(5, 0))
+        bar.pack(fill="x", pady=(7, 0))
+        bar.configure(length=400)
 
         return label, bar
 
