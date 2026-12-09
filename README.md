@@ -147,3 +147,10 @@ The diagnostics panel also displays a compact live status indicator for critical
 findings, warnings, healthy results, and periods when more measurements are
 needed. Its wording and color reflect the existing diagnostic result only; they
 do not modify severity, confidence, or the underlying rules.
+
+### Process-list empty states
+
+The CPU and RAM process panels distinguish the initial wait for the first process
+snapshot from a stale snapshot and from a successfully refreshed empty result.
+Malformed or non-finite measurements are skipped rather than displayed as
+misleading values. The formatter is isolated and covered by unit tests.
