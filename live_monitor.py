@@ -916,17 +916,25 @@ class LiveMonitor:
 
         tk.Label(
             processes,
-            text="ТОП ПРОЦЕССОВ ПО RAM",
+            text="10 ПРОЦЕССОВ С НАИБОЛЬШИМ ПОТРЕБЛЕНИЕМ RAM",
             font=("Segoe UI", 11, "bold"),
             fg="white",
             bg="#222938",
         ).pack(anchor="w")
 
+        tk.Label(
+            processes,
+            text="Снимки обновляются примерно раз в секунду.",
+            font=("Segoe UI", 8),
+            fg="#94a3b8",
+            bg="#222938",
+        ).pack(anchor="w", pady=(2, 5))
+
         self.ram_processes = self.create_text_area(processes)
 
         tk.Label(
             processes,
-            text="ТОП ПРОЦЕССОВ ПО CPU",
+            text="10 ПРОЦЕССОВ С НАИБОЛЬШЕЙ ЗАГРУЗКОЙ CPU",
             font=("Segoe UI", 11, "bold"),
             fg="white",
             bg="#222938",
