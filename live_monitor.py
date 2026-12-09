@@ -550,6 +550,24 @@ class LiveMonitor:
             darkcolor="#a879f5",
         )
 
+        style.configure(
+            "TCombobox",
+            fieldbackground="#303746",
+            background="#303746",
+            foreground="#e6edf7",
+            arrowcolor="#cbd5e1",
+            bordercolor="#46556b",
+            lightcolor="#46556b",
+            darkcolor="#46556b",
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "#303746")],
+            foreground=[("readonly", "#e6edf7")],
+            selectbackground=[("readonly", "#303746")],
+            selectforeground=[("readonly", "#e6edf7")],
+        )
+
         tk.Label(
             self.main_frame,
             text="PC ASSISTANT",
@@ -606,6 +624,7 @@ class LiveMonitor:
             padx=20,
             pady=15,
         )
+        self._style_panel(metrics, accent=True)
 
         metrics.pack(fill="x", padx=20)
         self.navigation_targets["metrics"] = metrics
@@ -655,6 +674,7 @@ class LiveMonitor:
             padx=15,
             pady=10,
         )
+        self._style_panel(device_frame)
         device_frame.pack(fill="x", padx=20, pady=5)
 
         tk.Label(
@@ -683,6 +703,7 @@ class LiveMonitor:
             padx=15,
             pady=10,
         )
+        self._style_panel(analytics_frame)
         analytics_frame.pack(fill="x", padx=20, pady=5)
 
         tk.Label(
@@ -711,6 +732,7 @@ class LiveMonitor:
             padx=15,
             pady=10,
         )
+        self._style_panel(stage2_frame)
         stage2_frame.pack(fill="x", padx=20, pady=5)
 
         tk.Label(
@@ -741,6 +763,7 @@ class LiveMonitor:
             padx=15,
             pady=10,
         )
+        self._style_panel(stage3_frame)
         stage3_frame.pack(fill="x", padx=20, pady=5)
 
         tk.Label(
@@ -771,10 +794,9 @@ class LiveMonitor:
             bg="#222938",
             padx=15,
             pady=12,
-            highlightthickness=1,
-            highlightbackground="#5479a5",
-            highlightcolor="#5479a5",
         )
+
+        self._style_panel(diagnosis_frame, accent=True)
 
         diagnosis_frame.pack(
             fill="x",
@@ -861,10 +883,8 @@ class LiveMonitor:
             bg="#222938",
             padx=15,
             pady=10,
-            highlightthickness=1,
-            highlightbackground="#344d6a",
-            highlightcolor="#344d6a",
         )
+        self._style_panel(stage4_frame)
         stage4_frame.pack(fill="x", padx=20, pady=5)
         self.navigation_targets["recommendations"] = stage4_frame
 
@@ -905,6 +925,7 @@ class LiveMonitor:
             padx=15,
             pady=10,
         )
+        self._style_panel(processes)
 
         processes.pack(
             fill="both",
@@ -950,6 +971,7 @@ class LiveMonitor:
             padx=15,
             pady=10,
         )
+        self._style_panel(events_frame)
 
         events_frame.pack(
             fill="x",
@@ -1382,6 +1404,15 @@ class LiveMonitor:
                     f"{payload}"
                 )
             )
+
+    def _style_panel(self, frame, accent=False):
+        """Apply one consistent card outline across monitoring sections."""
+        border = "#47698f" if accent else "#344154"
+        frame.configure(
+            highlightthickness=1,
+            highlightbackground=border,
+            highlightcolor=border,
+        )
 
     def create_metric(self, parent, name, style_name):
 
