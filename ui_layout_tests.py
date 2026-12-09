@@ -1,6 +1,9 @@
 import unittest
 
-from pc_assistant.ui_layout import calculate_wraplength
+from pc_assistant.ui_layout import (
+    calculate_section_offset,
+    calculate_wraplength,
+)
 
 
 class ResponsiveWraplengthTests(unittest.TestCase):
@@ -33,6 +36,14 @@ class ResponsiveWraplengthTests(unittest.TestCase):
             calculate_wraplength(900, minimum=500, maximum=400),
             500,
         )
+
+    def test_section_navigation_offset_accounts_for_top_padding(self):
+        self.assertEqual(calculate_section_offset(500), 492)
+        self.assertEqual(calculate_section_offset(4), 0)
+
+    def test_section_navigation_offset_handles_invalid_values(self):
+        self.assertEqual(calculate_section_offset("unknown"), 0)
+        self.assertEqual(calculate_section_offset(float("inf")), 0)
 
 
 if __name__ == "__main__":
