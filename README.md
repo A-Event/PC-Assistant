@@ -120,3 +120,11 @@ calculation has dedicated unit tests.
 
 The former Stage 4 scenario lab was a development-only verification tool. It has been
 removed from the application and repository after the Stage 4 behavior was checked.
+
+### Quick section navigation
+
+The monitoring screen includes compact navigation shortcuts for system status,
+diagnostics, recommendations, process lists, and event history. Selecting a shortcut
+scrolls the existing clipped viewport to that section and first applies any queued
+wheel or scrollbar movement, so navigation does not jump from a stale scroll position.
+The offset calculation is isolated and covered by unit tests.
