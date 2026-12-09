@@ -824,6 +824,19 @@ class LiveMonitor:
             self.on_explanation_style_changed,
         )
 
+        self.diagnostic_status_label = tk.Label(
+            diagnosis_frame,
+            text="ПРОВЕРКА СИСТЕМЫ",
+            font=("Segoe UI", 9, "bold"),
+            fg="#a9d1ff",
+            bg="#2b3c50",
+            justify="left",
+            anchor="w",
+            padx=9,
+            pady=5,
+        )
+        self.diagnostic_status_label.pack(anchor="w", pady=(0, 7))
+
         self.diagnosis_label = tk.Label(
             diagnosis_frame,
             text="Сбор данных для диагностики...",
@@ -2492,6 +2505,35 @@ class LiveMonitor:
 
         return "\n".join(output[:-2])
 
+    def update_diagnostic_status_display(self):
+        """Show the current diagnostic state without changing its severity."""
+        label = getattr(self, "diagnostic_status_label", None)
+        if label is None:
+            return
+
+        diagnoses = getattr(self, "diagnoses", [])
+        if any(item.get("level") == "critical" for item in diagnoses):
+            text = "КРИТИЧЕСКОЕ ОТКЛОНЕНИЕ"
+            foreground, background = "#ffb3bd", "#512b35"
+        elif any(item.get("level") == "warning" for item in diagnoses):
+            text = "ЕСТЬ ПРЕДУПРЕЖДЕНИЯ"
+            foreground, background = "#ffd28a", "#4a3b25"
+        elif getattr(self, "diagnostic_status", "collecting") == "healthy":
+            text = "СЕРЬЁЗНЫХ ОТКЛОНЕНИЙ НЕ ОБНАРУЖЕНО"
+            foreground, background = "#9be0b8", "#234334"
+        elif getattr(self, "diagnostic_status", "collecting") == "insufficient_data":
+            text = "НАКАПЛИВАЕМ ДАННЫЕ"
+            foreground, background = "#a9d1ff", "#2b3c50"
+        else:
+            text = "ПРОВЕРКА СИСТЕМЫ"
+            foreground, background = "#a9d1ff", "#2b3c50"
+
+        label.config(
+            text=text,
+            fg=foreground,
+            bg=background,
+        )
+
     # =====================================
     # АНИМАЦИЯ
     # =====================================
@@ -2579,6 +2621,7 @@ class LiveMonitor:
             text=cpu_text or "Нет данных"
         )
 
+        self.update_diagnostic_status_display()
         self.diagnosis_label.config(
             text=self.render_diagnostics()
         )
