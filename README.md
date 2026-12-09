@@ -142,3 +142,8 @@ diagnostics and recommendation panels receive subtle borders so the primary
 decision-making areas are easier to distinguish from historical and device
 context. These are presentation-only changes: diagnostic rules, thresholds,
 confidence, and recommendation selection are unchanged.
+
+The diagnostics panel also displays a compact live status indicator for critical
+findings, warnings, healthy results, and periods when more measurements are
+needed. Its wording and color reflect the existing diagnostic result only; they
+do not modify severity, confidence, or the underlying rules.
