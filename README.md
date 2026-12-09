@@ -128,3 +128,7 @@ diagnostics, recommendations, process lists, and event history. Selecting a shor
 scrolls the existing clipped viewport to that section and first applies any queued
 wheel or scrollbar movement, so navigation does not jump from a stale scroll position.
 The offset calculation is isolated and covered by unit tests.
+
+The footer also shows whether monitoring is currently active or paused. This status
+changes together with the Stop/Resume controls, while the last collected values remain
+visible during a pause.
