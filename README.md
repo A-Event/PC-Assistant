@@ -154,3 +154,7 @@ The CPU and RAM process panels distinguish the initial wait for the first proces
 snapshot from a stale snapshot and from a successfully refreshed empty result.
 Malformed or non-finite measurements are skipped rather than displayed as
 misleading values. The formatter is isolated and covered by unit tests.
+
+The process section labels each ranking as a top-10 list and notes its
+approximately one-second refresh cadence, making the displayed snapshot easier
+to interpret.
