@@ -965,6 +965,15 @@ class LiveMonitor:
 
         self.uptime_label.pack(side="left")
 
+        self.monitor_status_label = tk.Label(
+            footer,
+            text="Мониторинг активен",
+            font=("Segoe UI", 9, "bold"),
+            fg="#55c58a",
+            bg="#171b24",
+        )
+        self.monitor_status_label.pack(side="left", padx=(16, 0))
+
         self.stop_monitoring_button = tk.Button(
             footer,
             text="Остановить мониторинг",
@@ -2652,6 +2661,12 @@ class LiveMonitor:
             stop_button.pack_forget()
         if resume_button is not None:
             resume_button.pack(side="right")
+        status_label = getattr(self, "monitor_status_label", None)
+        if status_label is not None:
+            status_label.config(
+                text="Мониторинг приостановлен",
+                fg="#e0b45c",
+            )
 
     def resume_monitoring(self):
         """Resume data collection and restore the stop button."""
@@ -2684,6 +2699,13 @@ class LiveMonitor:
             stop_button.config(
                 text="Остановить мониторинг",
                 state="normal",
+            )
+
+        status_label = getattr(self, "monitor_status_label", None)
+        if status_label is not None:
+            status_label.config(
+                text="Мониторинг активен",
+                fg="#55c58a",
             )
 
         # Restart each periodic loop exactly once.
