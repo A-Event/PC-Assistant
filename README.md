@@ -143,6 +143,10 @@ decision-making areas are easier to distinguish from historical and device
 context. These are presentation-only changes: diagnostic rules, thresholds,
 confidence, and recommendation selection are unchanged.
 
+The memory and system-drive details use the same bordered information-card
+style as the history and device-context panels, with a clear section heading.
+The card shows a useful initial message before its first live refresh.
+
 The diagnostics panel also displays a compact live status indicator for critical
 findings, warnings, healthy results, and periods when more measurements are
 needed. Its wording and color reflect the existing diagnostic result only; they
