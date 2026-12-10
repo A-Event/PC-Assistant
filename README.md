@@ -186,3 +186,100 @@ Windows desktop:
    remain readable while their contents update.
 
 No diagnostic thresholds or recommendation rules are changed by Stage 5.
+
+## Future product roadmap
+
+Stages 1–5 establish the current product foundation. The following stages are
+planned improvements; they are not claims about features already included in
+the current release. Each stage should preserve the existing design boundaries:
+diagnostics remain explainable, recommendations remain user-controlled, and
+the application does not make system changes automatically.
+
+### Stage 6 — Extended hardware telemetry
+
+Add optional, capability-detected hardware measurements where the device and
+Windows expose reliable data:
+
+- GPU utilization and video-memory usage.
+- CPU/GPU temperatures and clock frequencies.
+- Thermal or power-throttling indicators, only when a reliable source exists.
+
+Use modular sensor providers so unsupported hardware does not block the rest of
+the application. Distinguish unsupported, unavailable, permission-denied, and
+temporarily failed readings. Never replace missing readings with zero, invent
+sensor values, install drivers, or change system configuration automatically.
+
+**Completion criteria:** supported and unsupported hardware paths are tested;
+invalid and stale sensor values are rejected; the interface explains data
+availability; the existing monitoring and diagnostic tests remain green.
+
+### Stage 7 — Process intelligence
+
+Go beyond showing which processes currently use the most CPU or RAM. Explain
+resource impact using fresh measurements and available history:
+
+- Highlight meaningful increases and recurring resource usage.
+- Compare a process with its own recent behavior where enough observations exist.
+- Explain whether the impact is CPU load, memory use, or a longer-running trend.
+- Link process observations to relevant system findings without treating
+  correlation as proof of cause.
+
+Do not infer what the user is doing from process names, and do not terminate,
+pause, or modify processes automatically.
+
+**Completion criteria:** explanations include their evidence and time window;
+insufficient data is stated clearly; missing observations are never treated as
+zero; tests cover new, short-lived, and repeatedly observed processes.
+
+### Stage 8 — Reliability and user data controls
+
+Make long-running use safer and more predictable:
+
+- Add database integrity checks, safe schema migrations, and recovery behavior.
+- Provide local backup and restore for monitoring history and settings.
+- Add configurable history retention and a clear way to delete stored history.
+- Rotate diagnostic logs and avoid recording unnecessary sensitive process data.
+- Make background work cancel safely when monitoring stops or the window closes.
+
+**Completion criteria:** migration, backup, restore, corruption, retention, and
+shutdown scenarios are tested; a failed background task cannot freeze the
+interface or silently damage stored history.
+
+### Stage 9 — Exportable diagnostic reports
+
+Let users create a report they can inspect or share when asking for technical
+help. Start with a readable local HTML report and a plain-text alternative.
+Include the device summary, relevant measurements, active findings, selected
+history trends, recommendations, and explicit notes about unavailable sensors.
+
+Before saving, show a preview and allow users to remove or mask process names,
+usernames, file paths, and other potentially identifying details. Reports must
+be created locally; the application must not upload them automatically.
+
+**Completion criteria:** exported reports are readable without PC Assistant,
+show timestamps and measurement context, clearly separate facts from
+recommendations, and pass tests for redaction and missing data.
+
+### Stage 10 — Onboarding, accessibility, and release quality
+
+Make the product easier to understand for first-time and returning users:
+
+- Add a short first-launch explanation of profiles, diagnostics, and recommendations.
+- Clarify technical terms with optional plain-language explanations.
+- Improve keyboard navigation, focus visibility, text scaling, and contrast.
+- Make settings and error messages discoverable and understandable.
+- Strengthen packaging, upgrade notes, and release smoke tests on supported
+  Windows versions.
+
+**Completion criteria:** a new user can understand the main screen without
+reading developer documentation; key tasks are keyboard-accessible; release
+checks cover installation, launch, monitoring, pause/resume, data persistence,
+and clean shutdown.
+
+### Roadmap priorities
+
+The intended order is Stage 6 through Stage 10. Hardware telemetry and process
+intelligence should be implemented conservatively and only where measurements
+are trustworthy. Reliability and privacy controls should be in place before
+report sharing is expanded. Visual polish should follow functional verification,
+not replace it.
