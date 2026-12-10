@@ -649,23 +649,37 @@ class LiveMonitor:
             "RAM.Horizontal.TProgressbar",
         )
 
-        self.disk_label = tk.Label(
+        disk_frame = tk.Frame(
             self.main_frame,
-            text="",
-            font=("Segoe UI", 10),
-            fg="#cbd5e1",
             bg="#222938",
-            justify="left",
-            anchor="w",
             padx=15,
             pady=10,
         )
-
-        self.disk_label.pack(
+        self._style_panel(disk_frame)
+        disk_frame.pack(
             fill="x",
             padx=20,
             pady=(8, 5),
         )
+
+        tk.Label(
+            disk_frame,
+            text="ПАМЯТЬ И СИСТЕМНЫЙ ДИСК",
+            font=("Segoe UI", 11, "bold"),
+            fg="white",
+            bg="#222938",
+        ).pack(anchor="w")
+
+        self.disk_label = tk.Label(
+            disk_frame,
+            text="Получение данных о памяти и диске...",
+            font=("Segoe UI", 9),
+            fg="#cbd5e1",
+            bg="#222938",
+            justify="left",
+            anchor="w",
+        )
+        self.disk_label.pack(fill="x", pady=(5, 0))
 
         # Индивидуальный профиль устройства
         device_frame = tk.Frame(
