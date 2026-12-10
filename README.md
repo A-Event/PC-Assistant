@@ -162,3 +162,27 @@ misleading values. The formatter is isolated and covered by unit tests.
 The process section labels each ranking as a top-10 list and notes its
 approximately one-second refresh cadence, making the displayed snapshot easier
 to interpret.
+
+### Stage 5 final verification
+
+Automated verification on Windows includes the complete unittest suite, Python
+compile checks, package-import checks, trend and diagnostic scenarios, and a
+PyInstaller executable build. The monitoring interface also has focused tests
+for clipped scrolling, rapid scrollbar-thumb dragging, direction changes,
+window resizing, and Stop/Resume behavior.
+
+The remaining release check is visual and is best performed once on a real
+Windows desktop:
+
+1. Open the app and choose any profile; confirm CPU, RAM, disk, and process
+   information appear.
+2. Resize the window narrower and wider; confirm long explanations reflow and
+   no panels overlap.
+3. Scroll normally, drag the scrollbar thumb quickly in both directions, and
+   use the section-navigation buttons.
+4. Stop monitoring, confirm the window stays open and the Resume button appears;
+   resume and confirm updates continue.
+5. Check the diagnostics, history, device-context, and recommendations panels
+   remain readable while their contents update.
+
+No diagnostic thresholds or recommendation rules are changed by Stage 5.
