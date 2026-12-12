@@ -1038,7 +1038,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(len(monitor.root.callbacks), 1)
         self.assertEqual(monitor.main_frame.positions, [])
 
-        monitor.root.callbacks[0][1]()
+        monitor.root.callbacks[0]()
         self.assertEqual(monitor._scroll_offset, 252.0)
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
         self.assertEqual(monitor.main_frame.positions[-1], {"y": -252})
@@ -1090,7 +1090,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor.root.delays, [16])
         self.assertEqual(monitor.main_frame.positions, [])
 
-        monitor.root.callbacks[0][1]()
+        monitor.root.callbacks[0]()
 
         self.assertEqual(monitor._scroll_offset, 420.0)
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
@@ -1231,7 +1231,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         for _ in range(10):
             monitor.on_mousewheel(SimpleNamespace(delta=120))
 
-        monitor.root.callbacks[0][1]()
+        monitor.root.callbacks[0]()
         self.assertEqual(monitor._scroll_offset, 420.0)
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
         self.assertIsNone(monitor._scroll_update_job)
@@ -1282,7 +1282,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
         self.assertEqual(len(monitor.root.callbacks), 1)
 
-        monitor.root.callbacks[0][1]()
+        monitor.root.callbacks[0]()
 
         self.assertEqual(monitor._scroll_offset, 300.0)
         self.assertEqual(monitor.main_frame.positions, [])
@@ -1460,6 +1460,9 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
                 self.configured.append(kwargs)
                 self.wraplength = kwargs["wraplength"]
 
+            def winfo_children(self):
+                return []
+
         class FakeFrame:
             def __init__(self, children=()):
                 self.children = list(children)
@@ -1517,6 +1520,9 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
 
             def configure(self, **kwargs):
                 raise AssertionError("unchanged wraplength must not be reconfigured")
+
+            def winfo_children(self):
+                return []
 
         class FakeFrame:
             def winfo_children(self):
