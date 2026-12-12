@@ -1,4 +1,3 @@
-
 import tkinter as tk
 from tkinter import ttk
 
@@ -144,7 +143,7 @@ class ProfileSelector:
 
         tk.Label(
             footer,
-            text="T.H.I.N.K. — True • Helpful • Inspiring • Necessary • Kind",
+            text="T.H.I.N.K. — True • Helpful • Informative • Neutral • Kind",
             font=("Segoe UI", 9),
             fg="#75839a",
             bg=BG
