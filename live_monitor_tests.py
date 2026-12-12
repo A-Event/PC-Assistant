@@ -897,9 +897,12 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
             def __init__(self):
                 self.callbacks = []
 
-            def after_idle(self, callback):
-                self.callbacks.append(callback)
+            def after(self, delay, callback):
+                self.callbacks.append((delay, callback))
                 return "idle-job"
+
+            def after_cancel(self, job_id):
+                pass
 
         class FakeFrame:
             def __init__(self, requested_height, actual_height):
@@ -936,7 +939,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor.update_scroll_region()
         self.assertEqual(len(monitor.root.callbacks), 1)
 
-        monitor.root.callbacks[0]()
+        monitor.root.callbacks[0][1]()
 
         self.assertEqual(monitor._content_height, 2400)
         self.assertEqual(monitor._viewport_height, 900)
@@ -1035,7 +1038,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(len(monitor.root.callbacks), 1)
         self.assertEqual(monitor.main_frame.positions, [])
 
-        monitor.root.callbacks[0]()
+        monitor.root.callbacks[0][1]()
         self.assertEqual(monitor._scroll_offset, 252.0)
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
         self.assertEqual(monitor.main_frame.positions[-1], {"y": -252})
@@ -1087,7 +1090,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor.root.delays, [16])
         self.assertEqual(monitor.main_frame.positions, [])
 
-        monitor.root.callbacks[0]()
+        monitor.root.callbacks[0][1]()
 
         self.assertEqual(monitor._scroll_offset, 420.0)
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
@@ -1152,9 +1155,12 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
             def __init__(self):
                 self.callbacks = []
 
-            def after_idle(self, callback):
-                self.callbacks.append(callback)
+            def after(self, delay, callback):
+                self.callbacks.append((delay, callback))
                 return "idle-job"
+
+            def after_cancel(self, job_id):
+                pass
 
         class FakeFrame:
             def winfo_reqheight(self):
@@ -1180,7 +1186,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor.scrollbar = FakeScrollbar()
 
         monitor.update_scroll_region()
-        monitor.root.callbacks[0]()
+        monitor.root.callbacks[0][1]()
 
         self.assertEqual(monitor._scroll_offset, 900.0)
         self.assertEqual(monitor._pending_scroll_delta, -96.0)
@@ -1225,7 +1231,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         for _ in range(10):
             monitor.on_mousewheel(SimpleNamespace(delta=120))
 
-        monitor.root.callbacks[0]()
+        monitor.root.callbacks[0][1]()
         self.assertEqual(monitor._scroll_offset, 420.0)
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
         self.assertIsNone(monitor._scroll_update_job)
@@ -1276,7 +1282,7 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertEqual(monitor._pending_scroll_delta, 0.0)
         self.assertEqual(len(monitor.root.callbacks), 1)
 
-        monitor.root.callbacks[0]()
+        monitor.root.callbacks[0][1]()
 
         self.assertEqual(monitor._scroll_offset, 300.0)
         self.assertEqual(monitor.main_frame.positions, [])
@@ -1288,9 +1294,16 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         monitor._scroll_offset = 0.0
 
         class FakeRoot:
-            def after_idle(self, callback):
+            def after(self, delay, callback):
                 self.callback = callback
+                self.delay = delay
                 return "idle-job"
+
+            def after_cancel(self, job_id):
+                pass
+
+            def update_idletasks(self):
+                pass
 
         class FakeFrame:
             def __init__(self):
@@ -1327,6 +1340,202 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertIn({"height": 2600}, monitor.main_frame.place_calls)
         self.assertIn({"y": 0}, monitor.main_frame.place_calls)
         self.assertEqual(monitor._viewport_height, 900)
+
+    def test_force_layout_refresh_restarts_the_pending_measurement_timer(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = {}
+                self.cancelled = []
+                self.next_id = 0
+
+            def after(self, delay, callback):
+                self.next_id += 1
+                job_id = f"job-{self.next_id}"
+                self.callbacks[job_id] = (delay, callback)
+                return job_id
+
+            def after_cancel(self, job_id):
+                self.cancelled.append(job_id)
+                self.callbacks.pop(job_id, None)
+
+        monitor.root = FakeRoot()
+
+        monitor.update_scroll_region()
+        first_job = monitor._scroll_region_job
+        monitor.update_scroll_region(force=True)
+
+        self.assertEqual(monitor.root.cancelled, [first_job])
+        self.assertNotEqual(monitor._scroll_region_job, first_job)
+        self.assertEqual(
+            monitor.root.callbacks[monitor._scroll_region_job][0],
+            16,
+        )
+        self.assertEqual(len(monitor.root.callbacks), 1)
+
+    def test_scroll_region_flushes_tk_geometry_before_reading_content_height(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+        monitor._scroll_offset = 0.0
+
+        class FakeRoot:
+            def __init__(self):
+                self.geometry_flushed = False
+
+            def update_idletasks(self):
+                self.geometry_flushed = True
+
+        class FakeFrame:
+            def __init__(self, root):
+                self.root = root
+                self.place_calls = []
+
+            def winfo_reqheight(self):
+                if not self.root.geometry_flushed:
+                    return 1200
+                return 2600
+
+            def place_configure(self, **kwargs):
+                self.place_calls.append(kwargs)
+
+        class FakeViewport:
+            def winfo_height(self):
+                return 900
+
+        class FakeScrollbar:
+            def set(self, first, last):
+                pass
+
+        monitor.root = FakeRoot()
+        monitor.main_frame = FakeFrame(monitor.root)
+        monitor.viewport = FakeViewport()
+        monitor.scrollbar = FakeScrollbar()
+
+        monitor._apply_scroll_region()
+
+        self.assertTrue(monitor.root.geometry_flushed)
+        self.assertEqual(monitor._content_height, 2600)
+        self.assertIn({"height": 2600}, monitor.main_frame.place_calls)
+
+    def test_responsive_reflow_forces_scroll_measurement_after_wrap_changes(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = {}
+                self.cancelled = []
+                self.next_id = 0
+
+            def after(self, delay, callback):
+                self.next_id += 1
+                job_id = f"job-{self.next_id}"
+                self.callbacks[job_id] = (delay, callback)
+                return job_id
+
+            def after_cancel(self, job_id):
+                self.cancelled.append(job_id)
+                self.callbacks.pop(job_id, None)
+
+        class FakeLabel:
+            def __init__(self):
+                self.wraplength = 800
+                self.configured = []
+
+            def winfo_exists(self):
+                return True
+
+            def keys(self):
+                return ("wraplength",)
+
+            def cget(self, key):
+                return self.wraplength
+
+            def configure(self, **kwargs):
+                self.configured.append(kwargs)
+                self.wraplength = kwargs["wraplength"]
+
+        class FakeFrame:
+            def __init__(self, children=()):
+                self.children = list(children)
+
+            def winfo_children(self):
+                return self.children
+
+        class FakeViewport:
+            def winfo_width(self):
+                return 600
+
+        label = FakeLabel()
+        monitor.root = FakeRoot()
+        monitor.main_frame = FakeFrame([label])
+        monitor.viewport = FakeViewport()
+        monitor._responsive_wrap_labels = [label]
+
+        # Simulate the viewport Configure handler scheduling an early
+        # measurement before the responsive label handler runs.
+        monitor.update_scroll_region()
+        first_job = monitor._scroll_region_job
+        monitor._update_responsive_wrap_lengths(SimpleNamespace(width=600))
+
+        self.assertEqual(label.wraplength, 528)
+        self.assertEqual(label.configured, [{"wraplength": 528}])
+        self.assertEqual(monitor.root.cancelled, [first_job])
+        self.assertNotEqual(monitor._scroll_region_job, first_job)
+        self.assertEqual(
+            monitor.root.callbacks[monitor._scroll_region_job][0],
+            16,
+        )
+
+    def test_responsive_reflow_skips_geometry_refresh_when_wrap_is_unchanged(self):
+        monitor = self.make_monitor()
+        monitor.running = True
+        monitor._scroll_region_job = None
+
+        class FakeRoot:
+            def __init__(self):
+                self.calls = 0
+
+            def after(self, delay, callback):
+                self.calls += 1
+                return "job"
+
+        class FakeLabel:
+            def winfo_exists(self):
+                return True
+
+            def keys(self):
+                return ("wraplength",)
+
+            def cget(self, key):
+                return 528
+
+            def configure(self, **kwargs):
+                raise AssertionError("unchanged wraplength must not be reconfigured")
+
+        class FakeFrame:
+            def winfo_children(self):
+                return [label]
+
+        class FakeViewport:
+            def winfo_width(self):
+                return 600
+
+        label = FakeLabel()
+        monitor.root = FakeRoot()
+        monitor.main_frame = FakeFrame()
+        monitor.viewport = FakeViewport()
+        monitor._responsive_wrap_labels = [label]
+
+        monitor._update_responsive_wrap_lengths(SimpleNamespace(width=600))
+
+        self.assertEqual(monitor.root.calls, 0)
+        self.assertIsNone(monitor._scroll_region_job)
 
     def test_content_geometry_binding_covers_nested_panels(self):
         monitor = self.make_monitor()
@@ -1366,9 +1575,12 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
             def __init__(self):
                 self.callbacks = []
 
-            def after_idle(self, callback):
-                self.callbacks.append(callback)
+            def after(self, delay, callback):
+                self.callbacks.append((delay, callback))
                 return "idle-job"
+
+            def after_cancel(self, job_id):
+                pass
 
         monitor.root = FakeRoot()
         monitor.resize_scroll_frame(SimpleNamespace(width=760, height=800))
