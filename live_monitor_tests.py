@@ -1778,11 +1778,29 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
                 last_bottom,
             )
 
+        # Exercise rapid thumb movement and wheel bursts against the real Tk widgets.
+        monitor._on_scrollbar_press()
+        for fraction in (0.05, 0.9, 0.2, 0.8, 0.4, 1.0, 0.0, 0.65):
+            monitor.scroll_content("moveto", str(fraction))
+        root.update()
+        monitor._on_scrollbar_release()
+        root.update_idletasks()
+        self.assertGreaterEqual(monitor._scroll_offset, 0.0)
+        self.assertLessEqual(
+            monitor._scroll_offset,
+            max(0, monitor._content_height - monitor._viewport_height),
+        )
+
+        for _ in range(24):
+            monitor.on_mousewheel(SimpleNamespace(delta=-120))
+        monitor._commit_pending_wheel_scroll()
+        root.update_idletasks()
+
         # Pausing data collection must not disable responsive layout updates.
         monitor.running = False
         previous_height = monitor._content_height
         monitor.events_label.config(
-            text=("Дополнительная запись события с длинным описанием.\\n") * 60
+            text=("Дополнительная запись события с длинным описанием.\n") * 60
         )
         root.update_idletasks()
         monitor.update_scroll_region(force=True)
