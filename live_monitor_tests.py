@@ -1,5 +1,6 @@
 
 import queue
+import tkinter as tk
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1542,6 +1543,147 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
 
         self.assertEqual(monitor.root.calls, 0)
         self.assertIsNone(monitor._scroll_region_job)
+
+    def test_real_tk_layout_reflows_long_live_text_without_panel_overlap(self):
+        monitor = LiveMonitor.__new__(LiveMonitor)
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"Tk display is unavailable: {error}")
+
+        self.addCleanup(root.destroy)
+        root.geometry("900x900")
+        root.minsize(750, 600)
+
+        monitor.root = root
+        monitor.running = True
+        monitor.viewport = tk.Frame(root, bg="#171b24", highlightthickness=0)
+        monitor.viewport.pack(side="left", fill="both", expand=True)
+        monitor.scrollbar = tk.Scrollbar(root, orient="vertical")
+        monitor.scrollbar.pack(side="right", fill="y")
+        monitor.main_frame = tk.Frame(monitor.viewport, bg="#171b24")
+        monitor.main_frame.place(x=0, y=0, relwidth=1)
+
+        monitor._scroll_region_job = None
+        monitor._scroll_offset = 0.0
+        monitor._content_height = 0
+        monitor._viewport_height = 0
+        monitor._last_content_size = None
+        monitor._wheel_delta_remainder = 0.0
+        monitor._pending_scroll_delta = 0.0
+        monitor._scroll_update_job = None
+        monitor._pending_scroll_offset = None
+        monitor._scrollbar_update_job = None
+        monitor._scrollbar_dragging = False
+        monitor._responsive_wrap_labels = []
+
+        monitor.device_profile = {
+            "profile_name": "Обычный пользователь",
+            "os": "Windows",
+            "architecture": "x64",
+            "processor": "Test CPU",
+            "cpu_cores": 4,
+            "cpu_threads": 8,
+            "ram_total_gb": 16,
+            "system_drive": "C:",
+            "disk_free_gb": 100,
+        }
+        monitor.explanation_style = "casual"
+
+        monitor.main_frame.bind("<Configure>", monitor.update_scroll_region)
+        monitor.viewport.bind("<Configure>", monitor.resize_scroll_frame)
+        monitor.viewport.bind(
+            "<Configure>",
+            monitor._update_responsive_wrap_lengths,
+            add="+",
+        )
+
+        monitor.create_interface()
+
+        # Exercise the same live text areas that grow during normal monitoring.
+        long_text = (
+            "Подробное диагностическое объяснение с дополнительными "
+            "показателями и контекстом, которое должно переноситься "
+            "по доступной ширине интерфейса. "
+        ) * 18
+        monitor.disk_label.config(text=long_text)
+        monitor.device_label.config(text=long_text)
+        monitor.analytics_label.config(text=long_text)
+        monitor.stage2_analytics_label.config(text=long_text)
+        monitor.stage3_analytics_label.config(text=long_text)
+        monitor.diagnosis_label.config(text=long_text)
+        monitor.stage4_recommendation_label.config(text=long_text)
+        monitor.ram_processes.config(text=(long_text + "\n") * 8)
+        monitor.cpu_processes.config(text=(long_text + "\n") * 8)
+        monitor.events_label.config(text=(long_text + "\n") * 8)
+
+        # Also rebuild the dynamic feedback subtree after geometry bindings
+        # have been installed, as happens when recommendation results change.
+        monitor._stage4_feedback_tokens = {}
+        monitor._stage4_feedback_values = {}
+        monitor._stage4_feedback_status = {}
+        monitor._stage4_feedback_signature = None
+        monitor._stage4_feedback_storage_ready = True
+        monitor.stage4_feedback_summary = {
+            "period_days": 90,
+            "total_responses": 1,
+            "helpfulness": {"helpful": 1},
+            "outcomes": {"improved": 1},
+        }
+        monitor.render_stage4_feedback_controls({
+            "status": "available",
+            "items": [{
+                "recommendation_id": "test-recommendation",
+                "issue_id": "test-issue",
+                "title": "Подробная рекомендация для проверки переноса текста " * 4,
+                "evidence": long_text,
+            }],
+        })
+
+        for width in (900, 750, 1100, 760, 900):
+            root.geometry(f"{width}x900")
+            root.update()
+            monitor._update_responsive_wrap_lengths(
+                SimpleNamespace(width=monitor.viewport.winfo_width())
+            )
+            root.update_idletasks()
+            monitor._apply_scroll_region()
+            root.update_idletasks()
+
+            children = [
+                child
+                for child in monitor.main_frame.winfo_children()
+                if child.winfo_manager() == "pack"
+            ]
+            children.sort(key=lambda child: child.winfo_y())
+
+            for previous, current in zip(children, children[1:]):
+                previous_bottom = (
+                    previous.winfo_y() + previous.winfo_height()
+                )
+                self.assertLessEqual(
+                    previous_bottom,
+                    current.winfo_y() + 1,
+                    msg=(
+                        f"Packed panels overlap at width {width}: "
+                        f"{previous.winfo_class()} ends at {previous_bottom}, "
+                        f"{current.winfo_class()} starts at {current.winfo_y()}"
+                    ),
+                )
+
+            last_bottom = max(
+                (
+                    child.winfo_y() + child.winfo_height()
+                    for child in children
+                ),
+                default=0,
+            )
+            self.assertGreaterEqual(monitor._content_height, last_bottom)
+            self.assertGreaterEqual(
+                monitor.main_frame.winfo_height(),
+                last_bottom,
+            )
 
     def test_content_geometry_binding_covers_nested_panels(self):
         monitor = self.make_monitor()
