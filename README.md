@@ -110,6 +110,15 @@ while dragging and restored on release. Pending wheel movement is committed
 before translating a thumb fraction, keeping wheel and drag input consistent.
 
 
+### Responsive layout and scroll-height synchronization
+
+Scroll-height measurement is debounced briefly after geometry changes. Responsive
+text reflow restarts that measurement so the final wrapped text height is used,
+and pending Tk geometry calculations are flushed before the placed content frame
+is resized. Regression tests cover the resize/reflow event order, including a
+reflow that occurs after a scroll refresh was initially scheduled.
+
+
 ## Stage 5 progress
 
 The first Stage 5 improvement makes long diagnostic explanations, historical summaries,
