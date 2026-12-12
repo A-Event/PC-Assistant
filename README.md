@@ -188,10 +188,12 @@ Windows desktop:
 2. Resize the window narrower and wider; confirm long explanations reflow and
    no panels overlap.
 3. Scroll normally, drag the scrollbar thumb quickly in both directions, and
-   use the section-navigation buttons.
-4. Stop monitoring, confirm the window stays open and the Resume button appears;
-   resume and confirm updates continue.
-5. Check the diagnostics, history, device-context, and recommendations panels
+   use the section-navigation buttons while monitoring is active.
+4. Stop monitoring, then resize the window narrower and wider and repeat
+   scrolling; confirm text reflows and panels do not overlap while paused.
+5. Confirm the Resume button appears, resume monitoring, and verify updates
+   continue. Also close the application while paused and confirm it exits cleanly.
+6. Check the diagnostics, history, device-context, and recommendations panels
    remain readable while their contents update.
 
 No diagnostic thresholds or recommendation rules are changed by Stage 5.
