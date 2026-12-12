@@ -1342,6 +1342,99 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
         self.assertIn({"y": 0}, monitor.main_frame.place_calls)
         self.assertEqual(monitor._viewport_height, 900)
 
+    def test_scroll_layout_remains_active_while_monitoring_is_paused(self):
+        monitor = self.make_monitor()
+        monitor.running = False
+        monitor._window_alive = True
+        monitor._scroll_region_job = None
+        monitor._scroll_offset = 0.0
+
+        class FakeRoot:
+            def __init__(self):
+                self.callbacks = {}
+                self.cancelled = []
+
+            def after(self, delay, callback):
+                self.callbacks["layout"] = (delay, callback)
+                return "layout-job"
+
+            def after_cancel(self, job_id):
+                self.cancelled.append(job_id)
+                self.callbacks.pop("layout", None)
+
+            def update_idletasks(self):
+                pass
+
+        class FakeFrame:
+            def __init__(self):
+                self.place_calls = []
+
+            def winfo_reqheight(self):
+                return 2400
+
+            def place_configure(self, **kwargs):
+                self.place_calls.append(kwargs)
+
+        class FakeViewport:
+            def winfo_height(self):
+                return 900
+
+        class FakeScrollbar:
+            def __init__(self):
+                self.positions = []
+
+            def set(self, first, last):
+                self.positions.append((first, last))
+
+        monitor.root = FakeRoot()
+        monitor.main_frame = FakeFrame()
+        monitor.viewport = FakeViewport()
+        monitor.scrollbar = FakeScrollbar()
+
+        monitor.update_scroll_region(force=True)
+
+        self.assertEqual(monitor._scroll_region_job, "layout-job")
+        self.assertEqual(monitor.root.callbacks["layout"][0], 16)
+
+        # A paused monitor still has a live window and must resize its content.
+        monitor._apply_scroll_region()
+
+        self.assertEqual(monitor._content_height, 2400)
+        self.assertIn({"height": 2400}, monitor.main_frame.place_calls)
+        self.assertTrue(monitor.scrollbar.positions)
+
+    def test_close_cancels_pending_layout_jobs_even_if_monitoring_is_paused(self):
+        monitor = self.make_monitor()
+        monitor.running = False
+        monitor._window_alive = True
+        monitor._scroll_region_job = "layout-job"
+        monitor._scroll_update_job = "wheel-job"
+        monitor._scrollbar_update_job = "drag-job"
+
+        class FakeRoot:
+            def __init__(self):
+                self.cancelled = []
+                self.destroy_calls = 0
+
+            def after_cancel(self, job):
+                self.cancelled.append(job)
+
+            def destroy(self):
+                self.destroy_calls += 1
+
+        monitor.root = FakeRoot()
+        monitor.close()
+
+        self.assertFalse(monitor._window_alive)
+        self.assertEqual(
+            monitor.root.cancelled,
+            ["layout-job", "wheel-job", "drag-job"],
+        )
+        self.assertEqual(monitor.root.destroy_calls, 1)
+        self.assertIsNone(monitor._scroll_region_job)
+        self.assertIsNone(monitor._scroll_update_job)
+        self.assertIsNone(monitor._scrollbar_update_job)
+
     def test_force_layout_refresh_restarts_the_pending_measurement_timer(self):
         monitor = self.make_monitor()
         monitor.running = True
@@ -1684,6 +1777,21 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
                 monitor.main_frame.winfo_height(),
                 last_bottom,
             )
+
+        # Pausing data collection must not disable responsive layout updates.
+        monitor.running = False
+        previous_height = monitor._content_height
+        monitor.events_label.config(
+            text=("Дополнительная запись события с длинным описанием.\\n") * 60
+        )
+        root.update_idletasks()
+        monitor.update_scroll_region(force=True)
+        pending_layout = monitor._scroll_region_job
+        self.assertIsNotNone(pending_layout)
+        root.after_cancel(pending_layout)
+        monitor._scroll_region_job = None
+        monitor._apply_scroll_region()
+        self.assertGreater(monitor._content_height, previous_height)
 
     def test_content_geometry_binding_covers_nested_panels(self):
         monitor = self.make_monitor()
