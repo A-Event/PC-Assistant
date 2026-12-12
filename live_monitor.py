@@ -320,22 +320,34 @@ class LiveMonitor:
     # ПРОКРУТКА
     # =====================================
 
-    def update_scroll_region(self, event=None):
-        """Schedule a size refresh after Tk has settled child-frame geometry."""
+    def update_scroll_region(self, event=None, force=False):
+        """Debounce layout measurement until Tk has processed geometry changes."""
         if not getattr(self, "running", False):
             return
 
         if event is not None and getattr(event, "widget", None) is self.main_frame:
             size = (event.width, event.height)
-            if size == getattr(self, "_last_content_size", None):
+            if size == getattr(self, "_last_content_size", None) and not force:
                 return
             self._last_content_size = size
 
-        if getattr(self, "_scroll_region_job", None) is not None:
-            return
+        pending_job = getattr(self, "_scroll_region_job", None)
+        if pending_job is not None:
+            if not force:
+                return
+            # A width change can schedule this callback before responsive
+            # labels have recalculated their wrapped height. Restart the
+            # debounce window after the final layout-affecting change.
+            try:
+                self.root.after_cancel(pending_job)
+            except (tk.TclError, AttributeError):
+                pass
 
-        self._scroll_region_job = self.root.after_idle(
-            self._apply_scroll_region
+        # A short delay lets Tk process label wrapping and pack geometry
+        # before the content height is measured.
+        self._scroll_region_job = self.root.after(
+            16,
+            self._apply_scroll_region,
         )
 
     def _apply_scroll_region(self):
@@ -344,12 +356,18 @@ class LiveMonitor:
         if not getattr(self, "running", False):
             return
 
+        # Flush pending geometry calculations first. Measuring winfo_reqheight
+        # before this point can return the previous layout after wraplength or
+        # live text changes, leaving the placed frame too short for its panels.
+        try:
+            self.root.update_idletasks()
+        except (AttributeError, tk.TclError):
+            pass
+
         # A Frame managed by place does not automatically adopt a larger
-        # requested height when its packed children grow. If we only update
-        # the scrollbar range, pack starts squeezing the children into the
-        # old frame height and sections visually overlap. Explicitly resize
-        # the content frame to its current requested height after Tk settles
-        # the child geometry.
+        # requested height when its packed children grow. Explicitly resize
+        # the content frame to its latest requested height so pack never has
+        # to squeeze the panels into the previous frame height.
         self._content_height = max(
             1,
             int(self.main_frame.winfo_reqheight()),
@@ -1134,14 +1152,30 @@ class LiveMonitor:
                     continue
 
         active = []
+        wraplength_changed = False
         for widget in widgets:
             try:
-                if widget.winfo_exists():
+                if not widget.winfo_exists():
+                    continue
+
+                try:
+                    current_wraplength = int(float(widget.cget("wraplength")))
+                except (AttributeError, TypeError, ValueError, OverflowError, tk.TclError):
+                    current_wraplength = None
+
+                if current_wraplength != wraplength:
                     widget.configure(wraplength=wraplength)
-                    active.append(widget)
+                    wraplength_changed = True
+                active.append(widget)
             except tk.TclError:
                 continue
         self._responsive_wrap_labels = active
+
+        # The viewport's Configure handler may have scheduled a measurement
+        # before these labels changed their requested height. Force the
+        # pending measurement to run after this reflow has settled.
+        if wraplength_changed:
+            self.update_scroll_region(force=True)
 
     def _bind_content_geometry_notifications(self, widget=None):
         """Schedule scroll sizing when any content section changes geometry."""
