@@ -109,6 +109,9 @@ class LiveMonitor:
         self.root.geometry("900x900")
         self.root.minsize(750, 600)
         self.root.configure(bg="#171b24")
+        # The window remains interactive while monitoring is paused.
+        # Keep UI lifetime separate from the data-collection state.
+        self._window_alive = True
 
         # =====================================
         # ОБЛАСТЬ ПРОКРУТКИ
@@ -322,7 +325,7 @@ class LiveMonitor:
 
     def update_scroll_region(self, event=None, force=False):
         """Debounce layout measurement until Tk has processed geometry changes."""
-        if not getattr(self, "running", False):
+        if not getattr(self, "_window_alive", True):
             return
 
         if event is not None and getattr(event, "widget", None) is self.main_frame:
@@ -353,7 +356,7 @@ class LiveMonitor:
     def _apply_scroll_region(self):
         """Recalculate the clipped viewport's content and scrollbar bounds."""
         self._scroll_region_job = None
-        if not getattr(self, "running", False):
+        if not getattr(self, "_window_alive", True):
             return
 
         # Flush pending geometry calculations first. Measuring winfo_reqheight
@@ -2870,10 +2873,26 @@ class LiveMonitor:
         self.update_interface()
 
     def close(self):
-        """Stop monitoring if needed, then close the application window."""
+        """Stop monitoring, cancel UI callbacks, then close the window."""
         if getattr(self, "running", False):
             self.stop_monitoring()
 
+        self._window_alive = False
+        pending_jobs = (
+            getattr(self, "_scroll_region_job", None),
+            getattr(self, "_scroll_update_job", None),
+            getattr(self, "_scrollbar_update_job", None),
+        )
+        for pending_job in pending_jobs:
+            if pending_job is not None:
+                try:
+                    self.root.after_cancel(pending_job)
+                except (tk.TclError, AttributeError):
+                    pass
+
+        self._scroll_region_job = None
+        self._scroll_update_job = None
+        self._scrollbar_update_job = None
         self.root.destroy()
 
     def run(self):
