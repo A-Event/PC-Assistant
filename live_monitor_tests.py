@@ -1798,18 +1798,25 @@ class LiveMonitorIntegrationTests(unittest.TestCase):
 
         # Pausing data collection must not disable responsive layout updates.
         monitor.running = False
-        previous_height = monitor._content_height
-        monitor.events_label.config(
-            text=("Дополнительная запись события с длинным описанием.\n") * 60
-        )
+        previous_event_height = monitor.events_label.winfo_reqheight()
+        monitor.events_label.config(text=(long_text + "\\n") * 40)
         root.update_idletasks()
+        self.assertGreater(
+            monitor.events_label.winfo_reqheight(),
+            previous_event_height,
+        )
         monitor.update_scroll_region(force=True)
         pending_layout = monitor._scroll_region_job
         self.assertIsNotNone(pending_layout)
         root.after_cancel(pending_layout)
         monitor._scroll_region_job = None
         monitor._apply_scroll_region()
-        self.assertGreater(monitor._content_height, previous_height)
+        last_bottom = max(
+            child.winfo_y() + child.winfo_height()
+            for child in monitor.main_frame.winfo_children()
+            if child.winfo_manager() == "pack"
+        )
+        self.assertGreaterEqual(monitor._content_height, last_bottom)
 
     def test_content_geometry_binding_covers_nested_panels(self):
         monitor = self.make_monitor()
