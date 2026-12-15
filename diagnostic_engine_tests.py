@@ -227,7 +227,36 @@ class DiagnosticEngineTests(unittest.TestCase):
 
         results = self.engine.analyze([diagnosis])
 
-        self.assertEqual(results[0]["priority"], 3)
+        self.assertEqual(results[0]["priority"], 2)
+
+    def test_invalid_priorities_always_use_neutral_priority(self):
+        invalid_values = [
+            None, 0, -1, 4, 99,
+            True, False, 2.5, "1", "3"
+        ]
+
+        for value in invalid_values:
+            with self.subTest(priority=value):
+                result = self.engine.analyze([
+                    make_diagnosis(
+                        issue_id="priority_contract",
+                        priority=value,
+                    )
+                ])
+
+                self.assertEqual(result[0]["priority"], 2)
+
+    def test_valid_priorities_are_preserved(self):
+        for value in (1, 2, 3):
+            with self.subTest(priority=value):
+                result = self.engine.analyze([
+                    make_diagnosis(
+                        issue_id="priority_contract",
+                        priority=value,
+                    )
+                ])
+
+                self.assertEqual(result[0]["priority"], value)
 
     def test_string_actions_are_supported(self):
         """Одна рекомендация в виде строки не ломает обработку."""
