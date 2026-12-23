@@ -294,3 +294,7 @@ intelligence should be implemented conservatively and only where measurements
 are trustworthy. Reliability and privacy controls should be in place before
 report sharing is expanded. Visual polish should follow functional verification,
 not replace it.
+
+## Latest Stage 5 verification
+
+See [Stage 5 release notes](RELEASE_NOTES_STAGE5.md) for the latest manual verification status, included interface fixes, automated checks, and release scope.
